@@ -46,19 +46,20 @@ def pet_block(row: dict[str, Any], quest: Optional[dict[str, Any]] = None) -> di
     )
     mega_quest = None
     if mega_eligible:
+        dual = pet_catalog.has_dual_mega(sid)
         tx = pet_catalog.mega_target_for_choice(sid, "x")
         ty = pet_catalog.mega_target_for_choice(sid, "y")
         mega_quest = {
-            "status": quest["status"] if quest else "pending_choice",
-            "choice": quest.get("choice") if quest else None,
-            "target_form": quest.get("target_form") if quest else None,
-            "quest_type": quest.get("quest_type") if quest else None,
+            "status": quest["status"] if quest else ("active" if not dual else "pending_choice"),
+            "choice": quest.get("choice") if quest else (None if dual else "single"),
+            "target_form": quest.get("target_form") if quest else (None if dual else (tx["name"] if tx else None)),
+            "quest_type": quest.get("quest_type") if quest else (None if dual else pet_catalog.SINGLE_MEGA_QUEST["quest_type"]),
             "progress": quest.get("progress", 0) if quest else 0,
-            "target": quest.get("target", 0) if quest else 0,
+            "target": quest.get("target", 0) if quest else (0 if dual else pet_catalog.SINGLE_MEGA_QUEST["target"]),
             "secondary_type": quest.get("secondary_type") if quest else None,
             "secondary_progress": quest.get("secondary_progress", 0) if quest else 0,
             "secondary_target": quest.get("secondary_target", 0) if quest else 0,
-            "dual": pet_catalog.has_dual_mega(sid),
+            "dual": dual,
             "options": [
                 {
                     "choice": k,
@@ -67,7 +68,7 @@ def pet_block(row: dict[str, Any], quest: Optional[dict[str, Any]] = None) -> di
                     "target_form": (tx["name"] if k == "x" else ty["name"]) if (tx and ty) else None,
                 }
                 for k in ("x", "y")
-            ],
+            ] if dual else [],
         }
     return {"species_id": sid, "nickname": stage["name"], "default_name": sp["name"], "archetype": sp["species"],
             "desc": sp.get("desc", ""), "tier": tier_block(sp["tier"]), "level": row["level"], "xp": row["xp"],
@@ -222,6 +223,7 @@ async def megaquest(c: Ctx):
             "already_mega": (f"Already Mega Evolved into {r.get('mega_form', 'Mega')}!", 409),
             "level_too_low": (f"Requires Level {pet_catalog.MEGA_LEVEL}.", 403),
             "no_mega": ("This Pokémon doesn't have a Mega Evolution.", 400),
+            "single_mega_only": ("This Pokémon only has one Mega Evolution — its trial is already active.", 409),
         }
         msg, status = reasons.get(r["reason"], ("Couldn't start Mega Quest.", 400))
         raise fail(msg, status, r["reason"])

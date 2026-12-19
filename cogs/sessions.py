@@ -29,7 +29,7 @@ import config
 from utils import embeds
 from utils import emojis
 from utils import lab as lab_catalog
-from utils.mega_ui import MegaQuestView, build_mega_prompt_embed, build_mega_unlocked_embed
+from utils.mega_ui import build_mega_prompt_embed, build_mega_prompt_view, build_mega_unlocked_embed
 from utils.stats_card import render_session_summary_card_sync
 from utils.subjects import SUBJECT_ALIASES, SUBJECT_HINT, SUBJECT_INFO, detect_subject, normalize_subject_key
 from utils.time_format import discord_timestamp, format_duration
@@ -536,7 +536,7 @@ class Sessions(commands.Cog, name="Sessions"):
             prompt_embed = build_mega_prompt_embed(
                 sid, pet_result["new_level"], quest=quest, prefix=config.PREFIX
             )
-            view = MegaQuestView(user_id, guild_id, sid)
+            view = build_mega_prompt_view(user_id, guild_id, sid)
             if await self._send_pet_message(
                 user_id, guild_id, prompt_embed, view=view, mention_user=True, fallback_channel=fallback_channel
             ):

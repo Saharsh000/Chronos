@@ -26,8 +26,8 @@ from utils import food as food_catalog
 from utils import pets as pet_catalog
 from utils.mega_ui import (
     MegaQuestButton,
-    MegaQuestView,
     build_mega_prompt_embed,
+    build_mega_prompt_view,
     format_mega_progress,
 )
 from utils.stats_card import render_food_shop_card_sync
@@ -36,9 +36,9 @@ from utils.xp import progress_bar
 
 log = logging.getLogger("pets")
 
-# Items per shop page.
-PETS_PER_PAGE = 6
-OWNED_PETS_PER_PAGE = 10
+# Items per shop / collection page — 4 keeps sprites visible without towering walls of embeds.
+PETS_PER_PAGE = 4
+OWNED_PETS_PER_PAGE = 4
 FOODS_PER_PAGE = 8
 
 
@@ -55,7 +55,7 @@ def count_food_shop_pages(tier: str) -> int:
 def build_pet_shop_page(
     tier: str, page: int, owned_ids: set[str], prefix: str, coins: int, level: int,
 ) -> list[discord.Embed]:
-    """Single compact embed per pet-shop page (clean & scannable)."""
+    """Header embed + 4 compact sprite cards per shop page."""
     info = pet_catalog.TIER_INFO[tier]
     species_ids = pet_catalog.PETS_BY_TIER[tier]
     total_pages = count_pet_shop_pages(tier)
@@ -64,9 +64,16 @@ def build_pet_shop_page(
 
     owned_here = sum(1 for sid in species_ids if sid in owned_ids)
     gate = "" if level >= config.PET_UNLOCK_LEVEL else (
-        f"\n\u26A0\uFE0F Need **Level {config.PET_UNLOCK_LEVEL}** to buy (you're Level {level})."
+        f" \u00B7 \u26A0\uFE0F Need **Lv. {config.PET_UNLOCK_LEVEL}** to buy"
     )
-    lines: list[str] = []
+    header = embeds.base_embed(
+        title=f"{info['emoji']} Pet Shop \u2014 {info['label']} ({owned_here}/{len(species_ids)})",
+        description=f"\U0001FA99 **{coins:,}** \u00B7 `{prefix}buypet <name>` \u00B7 \u2B50 owned{gate}",
+        color=info["color"],
+    )
+    embeds.set_footer(header, f"Page {page + 1}/{total_pages}", f"{prefix}buypet <name>")
+
+    cards = [header]
     for species_id in window:
         species = pet_catalog.PETS[species_id]
         price = pet_catalog.pet_cost(species_id)
@@ -74,17 +81,13 @@ def build_pet_shop_page(
         owned = species_id in owned_ids
         affordable = coins >= price
         mark = " \u2B50" if owned else ("" if affordable else " \U0001F512")
-        lines.append(f"**{species['name']}** \u2014 {price:,} \U0001FA99{mark}\n\u21B3 *{chain}*")
-
-    embed = embeds.base_embed(
-        title=f"{info['emoji']} Pet Shop \u2014 {info['label']} ({owned_here}/{len(species_ids)})",
-        description=(
-            f"\U0001FA99 **{coins:,}** Chronocoins{gate}\n\n" + "\n".join(lines)
-        ),
-        color=info["color"],
-    )
-    embeds.set_footer(embed, f"Page {page + 1}/{total_pages}", f"{prefix}buypet <name> \u2022 \u2B50 owned")
-    return [embed]
+        cards.append(embeds.card_embed(
+            title=f"{species['name']} \u2014 {price:,} \U0001FA99{mark}",
+            description=chain,
+            color=info["color"] if (owned or affordable) else embeds.COLOR_MUTED,
+            thumbnail=species["stages"][0]["sprite"],
+        ))
+    return cards
 
 
 def build_food_shop_page(
@@ -144,9 +147,9 @@ def _pet_line(species_id: str, pet_row: dict) -> str:
 
 
 class OwnedPetsView(ChronosView):
-    """Compact paginator for `.pets` when a user owns more than 10 pets."""
+    """Compact sprite-card paginator for `.pets` (4 pets per page)."""
 
-    def __init__(self, author_id: int, pages: list[discord.Embed]) -> None:
+    def __init__(self, author_id: int, pages: list[list[discord.Embed]]) -> None:
         super().__init__(author_id)
         self.pages = pages
         self.page = 0
@@ -160,7 +163,7 @@ class OwnedPetsView(ChronosView):
     async def _turn(self, interaction: discord.Interaction, delta: int) -> None:
         self.page = max(0, min(len(self.pages) - 1, self.page + delta))
         self._sync()
-        await interaction.response.edit_message(embed=self.pages[self.page], view=self)
+        await interaction.response.edit_message(embeds=self.pages[self.page], view=self)
 
     @discord.ui.button(emoji="\u25C0\uFE0F", style=discord.ButtonStyle.secondary)
     async def prev_button(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
@@ -481,7 +484,7 @@ class Pets(commands.Cog, name="Pets"):
                 prefix=config.PREFIX,
                 is_rework=True,
             )
-            view = MegaQuestView(row["user_id"], row["guild_id"], species_id)
+            view = build_mega_prompt_view(row["user_id"], row["guild_id"], species_id)
 
             guild_config = await self.db.get_guild_config(guild.id)
             channel_id = guild_config.get("checkin_channel_id")
@@ -636,29 +639,46 @@ class Pets(commands.Cog, name="Pets"):
             and not r.get("mega_form")
             for r in owned_sorted
         )
-        pages: list[discord.Embed] = []
+        pages: list[list[discord.Embed]] = []
         for idx, chunk in enumerate(chunks, start=1):
-            lines = [_pet_line(row["species_id"], row) for row in chunk]
-            page = embeds.base_embed(
+            mega_tip = f" \u2022 \u2728 `{ctx.prefix}megaquest`" if has_pending_mega else ""
+            header = embeds.base_embed(
                 title=f"\U0001F43E {target.display_name}'s Pets ({len(owned_sorted)})",
-                description="\n".join(lines),
+                description=f"`{ctx.prefix}pet <name>` \u2022 `{ctx.prefix}equip <name>`{mega_tip}",
                 color=embeds.COLOR_PETS,
             )
-            page.set_thumbnail(url=target.display_avatar.url)
-            ctx_parts = []
             if len(chunks) > 1:
-                ctx_parts.append(f"Page {idx}/{len(chunks)}")
-            ctx_parts.append(f"{ctx.prefix}pet <name> \u2022 {ctx.prefix}equip <name>")
-            if has_pending_mega:
-                ctx_parts.append(f"\u2728 {ctx.prefix}megaquest")
-            embeds.set_footer(page, *ctx_parts)
-            pages.append(page)
+                embeds.set_footer(header, f"Page {idx}/{len(chunks)}")
+
+            cards = [header]
+            for row in chunk:
+                species_id = row["species_id"]
+                species = pet_catalog.PETS[species_id]
+                tier = pet_catalog.TIER_INFO[species["tier"]]
+                stage = pet_catalog.stage_for_level(
+                    species_id, row["level"], mega_form=row.get("mega_form")
+                )
+                star = "\u2B50 " if row["equipped"] else ""
+                quest_mark = (
+                    " \u2728"
+                    if row["level"] >= pet_catalog.MEGA_LEVEL
+                    and pet_catalog.has_mega(species_id)
+                    and not row.get("mega_form")
+                    else ""
+                )
+                cards.append(embeds.card_embed(
+                    title=f"{star}{tier['emoji']} {stage['name']} \u2014 Lv. {row['level']}{quest_mark}",
+                    description=f"{pet_catalog.BADGE_LABELS[stage['badge']]} \u00B7 {species['species']}",
+                    color=tier["color"],
+                    thumbnail=stage["sprite"],
+                ))
+            pages.append(cards)
 
         if len(pages) == 1:
-            await ctx.send(embed=pages[0])
+            await ctx.send(embeds=pages[0])
         else:
             view = OwnedPetsView(ctx.author.id, pages)
-            view.message = await ctx.send(embed=pages[0], view=view)
+            view.message = await ctx.send(embeds=pages[0], view=view)
 
     # ------------------------------------------------------------------ #
     # .pet
@@ -700,10 +720,10 @@ class Pets(commands.Cog, name="Pets"):
         embed.add_field(name="XP", value=f"{bar}\n{into:,} / {needed:,} XP", inline=False)
 
         if row["level"] >= pet_catalog.MEGA_LEVEL and pet_catalog.has_mega(species_id) and not row.get("mega_form"):
-            quest = await self.db.get_mega_quest(ctx.author.id, ctx.guild.id, species_id)
+            quest = await self.db.ensure_mega_quest(ctx.author.id, ctx.guild.id, species_id)
             if quest and quest["status"] == "active":
                 next_val = (
-                    f"\u2728 Mega Quest ({quest['target_form']}): **{format_mega_progress(quest)}** "
+                    f"\u2728 Mega Trial ({quest['target_form']}): **{format_mega_progress(quest)}** "
                     f"\u2022 `{ctx.prefix}megaquest`"
                 )
             else:
@@ -841,10 +861,10 @@ class Pets(commands.Cog, name="Pets"):
                 return
 
         species_id = target_row["species_id"]
-        if choice is None:
+        if choice is None or not pet_catalog.has_dual_mega(species_id):
             quest = await self.db.ensure_mega_quest(ctx.author.id, ctx.guild.id, species_id)
             embed = build_mega_prompt_embed(species_id, target_row["level"], quest=quest, prefix=ctx.prefix)
-            view = MegaQuestView(ctx.author.id, ctx.guild.id, species_id)
+            view = build_mega_prompt_view(ctx.author.id, ctx.guild.id, species_id)
             await ctx.send(embed=embed, view=view)
             await self.db.mark_mega_prompt_sent(ctx.author.id, ctx.guild.id, species_id)
             return
@@ -1062,7 +1082,7 @@ class Pets(commands.Cog, name="Pets"):
             prompt_embed = build_mega_prompt_embed(
                 sid, result["new_level"], quest=quest, prefix=ctx.prefix
             )
-            view = MegaQuestView(ctx.author.id, ctx.guild.id, sid)
+            view = build_mega_prompt_view(ctx.author.id, ctx.guild.id, sid)
             await ctx.send(content=ctx.author.mention, embed=prompt_embed, view=view)
             await self.db.mark_mega_prompt_sent(ctx.author.id, ctx.guild.id, sid)
 

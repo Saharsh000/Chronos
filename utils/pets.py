@@ -81,6 +81,19 @@ MEGA_QUESTS: dict[str, dict[str, Any]] = {
     },
 }
 
+# Single-Mega species (e.g. Diancie, Venusaur, Rayquaza) only have one Mega form,
+# so they get one direct Mega Trial instead of an X/Y choice.
+SINGLE_MEGA_QUEST: dict[str, Any] = {
+    "choice": "single",
+    "quest_type": "trivia_correct",
+    "target": 10,
+    "secondary_type": None,
+    "secondary_target": 0,
+    "label": "Mega Trial",
+    "short": "10 Trivia",
+    "description": "Answer **10 JEE Trivia questions correctly** (`.trivia`)",
+}
+
 # --------------------------------------------------------------------- #
 # Species catalog (real Pokemon names only)
 # --------------------------------------------------------------------- #

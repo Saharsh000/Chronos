@@ -86,10 +86,10 @@ export default async function pets(root, ctx) {
     return h('div', { class: 'panel stack', style: { width: '100%' } },
       h('b', mq.status === 'active' ? `Mega Quest: ${mq.target_form} (${fmt(mq)})` : 'Mega Evolution Quest (Choose X or Y)'),
       mq.status === 'active' ? bar(ratio(mq), { color: p.tier.color }) : null,
-      d.me ? h('div', { class: 'row' }, mq.options.map((opt) => h('button', {
+      d.me && mq.dual && mq.options?.length ? h('div', { class: 'row' }, mq.options.map((opt) => h('button', {
         class: `btn sm ${mq.choice === opt.choice ? 'primary' : ''}`,
         onClick: (e) => chooseMega(p, opt.choice, e.currentTarget),
-      }, `${mq.dual ? `${opt.target_form}: ` : `Trial ${opt.choice.toUpperCase()}: `}${opt.short}`))) : null);
+      }, `${opt.target_form}: ${opt.short}`))) : null);
   }
 
   function heroPet(p) {

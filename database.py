@@ -756,22 +756,33 @@ class Database:
                 and pet_catalog.has_mega(sid)
                 and not row["mega_form"]
             ):
-                res = await self.conn.execute(
-                    """
-                    INSERT OR IGNORE INTO pet_mega_quests
-                        (user_id, guild_id, species_id, status, created_at, updated_at)
-                    VALUES (?, ?, ?, 'pending_choice', ?, ?)
-                    """,
-                    (row["user_id"], row["guild_id"], sid, now, now),
-                )
-                if res.rowcount:
+                existed = await self.get_mega_quest(row["user_id"], row["guild_id"], sid)
+                await self.ensure_mega_quest(row["user_id"], row["guild_id"], sid, now=now)
+                if not existed:
                     seeded += 1
         if renamed or seeded:
             await self.conn.commit()
             log.info(f"Pet migration: normalized {renamed} name(s), seeded {seeded} pending Mega quest(s).")
+        # Convert any single-Mega rows that previously had X/Y or pending_choice into the single trial
+        cur_mq = await self.conn.execute("SELECT user_id, guild_id, species_id, status, choice FROM pet_mega_quests WHERE status != 'completed'")
+        sq = pet_catalog.SINGLE_MEGA_QUEST
+        for mq in await cur_mq.fetchall():
+            msid = mq["species_id"]
+            if msid in pet_catalog.PETS and pet_catalog.has_mega(msid) and not pet_catalog.has_dual_mega(msid):
+                target_form = pet_catalog.mega_stages(msid)[0]["name"]
+                await self.conn.execute(
+                    """
+                    UPDATE pet_mega_quests
+                    SET choice = 'single', target_form = ?, quest_type = ?,
+                        target = ?, secondary_type = NULL, secondary_progress = 0,
+                        secondary_target = 0, status = 'active', updated_at = ?
+                    WHERE user_id = ? AND guild_id = ? AND species_id = ? AND (choice IS NULL OR choice != 'single')
+                    """,
+                    (target_form, sq["quest_type"], sq["target"], now, mq["user_id"], mq["guild_id"], msid),
+                )
         await self.conn.execute(
             "UPDATE pet_mega_quests SET quest_type = 'trivia_correct', target = ?, progress = 0, updated_at = ? "
-            "WHERE status = 'active' AND quest_type = 'milestones'",
+            "WHERE status = 'active' AND choice = 'y' AND quest_type = 'milestones'",
             (pet_catalog.MEGA_QUESTS["y"]["target"], now),
         )
         await self.conn.execute(
@@ -1925,14 +1936,28 @@ class Database:
         self, user_id: int, guild_id: int, species_id: str, now: Optional[int] = None
     ) -> dict[str, Any]:
         now = now if now is not None else int(time.time())
-        await self.conn.execute(
-            """
-            INSERT OR IGNORE INTO pet_mega_quests
-                (user_id, guild_id, species_id, status, created_at, updated_at)
-            VALUES (?, ?, ?, 'pending_choice', ?, ?)
-            """,
-            (user_id, guild_id, species_id, now, now),
-        )
+        if not pet_catalog.has_dual_mega(species_id) and pet_catalog.has_mega(species_id):
+            sq = pet_catalog.SINGLE_MEGA_QUEST
+            target_form = pet_catalog.mega_stages(species_id)[0]["name"]
+            await self.conn.execute(
+                """
+                INSERT OR IGNORE INTO pet_mega_quests
+                    (user_id, guild_id, species_id, choice, target_form, quest_type,
+                     progress, target, secondary_type, secondary_progress, secondary_target,
+                     status, created_at, updated_at)
+                VALUES (?, ?, ?, 'single', ?, ?, 0, ?, NULL, 0, 0, 'active', ?, ?)
+                """,
+                (user_id, guild_id, species_id, target_form, sq["quest_type"], sq["target"], now, now),
+            )
+        else:
+            await self.conn.execute(
+                """
+                INSERT OR IGNORE INTO pet_mega_quests
+                    (user_id, guild_id, species_id, status, created_at, updated_at)
+                VALUES (?, ?, ?, 'pending_choice', ?, ?)
+                """,
+                (user_id, guild_id, species_id, now, now),
+            )
         await self.conn.commit()
         quest = await self.get_mega_quest(user_id, guild_id, species_id)
         assert quest is not None
@@ -2004,6 +2029,9 @@ class Database:
             return {"success": False, "reason": "level_too_low"}
         if pet.get("mega_form"):
             return {"success": False, "reason": "already_mega", "mega_form": pet["mega_form"]}
+        if not pet_catalog.has_dual_mega(species_id):
+            quest = await self.ensure_mega_quest(user_id, guild_id, species_id, now=now)
+            return {"success": False, "reason": "single_mega_only", "quest": quest}
 
         target_stage = pet_catalog.mega_target_for_choice(species_id, choice)
         assert target_stage is not None
