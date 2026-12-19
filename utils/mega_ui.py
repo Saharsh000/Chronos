@@ -11,11 +11,7 @@ from utils import pets as pet_catalog
 from utils.xp import progress_bar
 
 
-def format_mega_progress(quest: dict[str, Any]) -> str:
-    """Human-readable progress string for a Mega Quest."""
-    qtype = quest.get("quest_type")
-    prog = quest.get("progress", 0)
-    target = quest.get("target", 0)
+def _format_step(qtype: Optional[str], prog: int, target: int) -> str:
     if qtype == "deep_focus":
         return f"{prog // 60}m / {target // 60}m unbroken subject run"
     if qtype == "study_minutes":
@@ -23,6 +19,18 @@ def format_mega_progress(quest: dict[str, Any]) -> str:
     if qtype == "trivia_correct":
         return f"{prog} / {target} trivia solved"
     return f"{prog} / {target}"
+
+
+def format_mega_progress(quest: dict[str, Any]) -> str:
+    """Human-readable progress string for a Mega Quest (including optional secondary objective)."""
+    part1 = _format_step(quest.get("quest_type"), quest.get("progress", 0), quest.get("target", 0))
+    sec_target = quest.get("secondary_target") or 0
+    if sec_target > 0:
+        part2 = _format_step(quest.get("secondary_type"), quest.get("secondary_progress", 0), sec_target)
+        done1 = "\u2705 " if quest.get("progress", 0) >= quest.get("target", 0) else ""
+        done2 = "\u2705 " if quest.get("secondary_progress", 0) >= sec_target else ""
+        return f"{done1}{part1} \u2022 {done2}{part2}"
+    return part1
 
 
 def build_mega_prompt_embed(
@@ -82,7 +90,13 @@ def build_mega_prompt_embed(
     )
 
     if quest and quest.get("status") == "active":
-        bar = progress_bar(quest["progress"], max(1, quest["target"]))
+        sec_target = quest.get("secondary_target") or 0
+        if sec_target > 0:
+            r1 = min(1.0, quest["progress"] / max(1, quest["target"]))
+            r2 = min(1.0, quest.get("secondary_progress", 0) / sec_target)
+            bar = progress_bar(round((r1 + r2) * 50), 100)
+        else:
+            bar = progress_bar(quest["progress"], max(1, quest["target"]))
         embed.add_field(
             name=f"\U0001F3AF Active Trial ({quest['target_form']})",
             value=f"{bar}\n{format_mega_progress(quest)}",

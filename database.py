@@ -269,17 +269,20 @@ CREATE INDEX IF NOT EXISTS idx_user_pets_equipped ON user_pets (user_id, guild_i
 
 -- Per-pet Mega Evolution quest state (unlocked at pet level 75).
 CREATE TABLE IF NOT EXISTS pet_mega_quests (
-    user_id     INTEGER NOT NULL,
-    guild_id    INTEGER NOT NULL,
-    species_id  TEXT NOT NULL,
-    choice      TEXT,
-    target_form TEXT,
-    quest_type  TEXT,
-    progress    INTEGER NOT NULL DEFAULT 0,
-    target      INTEGER NOT NULL DEFAULT 0,
-    status      TEXT NOT NULL DEFAULT 'pending_choice', -- 'pending_choice' | 'active' | 'completed'
-    created_at  INTEGER NOT NULL,
-    updated_at  INTEGER NOT NULL,
+    user_id            INTEGER NOT NULL,
+    guild_id           INTEGER NOT NULL,
+    species_id         TEXT NOT NULL,
+    choice             TEXT,
+    target_form        TEXT,
+    quest_type         TEXT,
+    progress           INTEGER NOT NULL DEFAULT 0,
+    target             INTEGER NOT NULL DEFAULT 0,
+    secondary_type     TEXT,
+    secondary_progress INTEGER NOT NULL DEFAULT 0,
+    secondary_target   INTEGER NOT NULL DEFAULT 0,
+    status             TEXT NOT NULL DEFAULT 'pending_choice', -- 'pending_choice' | 'active' | 'completed'
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL,
     PRIMARY KEY (user_id, guild_id, species_id)
 );
 
@@ -459,6 +462,12 @@ USER_PETS_MIGRATIONS: dict[str, str] = {
     "mega_prompt_sent": "ALTER TABLE user_pets ADD COLUMN mega_prompt_sent INTEGER NOT NULL DEFAULT 0",
 }
 
+PET_MEGA_QUESTS_MIGRATIONS: dict[str, str] = {
+    "secondary_type": "ALTER TABLE pet_mega_quests ADD COLUMN secondary_type TEXT",
+    "secondary_progress": "ALTER TABLE pet_mega_quests ADD COLUMN secondary_progress INTEGER NOT NULL DEFAULT 0",
+    "secondary_target": "ALTER TABLE pet_mega_quests ADD COLUMN secondary_target INTEGER NOT NULL DEFAULT 0",
+}
+
 
 def _random_minute_xp(minutes: int) -> int:
     """Randomized XP for `minutes` worth of activity - one independent
@@ -607,6 +616,7 @@ class Database:
         await self._migrate_table("sessions", SESSIONS_MIGRATIONS)
         await self._migrate_table("user_currency", USER_CURRENCY_MIGRATIONS)
         await self._migrate_table("user_pets", USER_PETS_MIGRATIONS)
+        await self._migrate_table("pet_mega_quests", PET_MEGA_QUESTS_MIGRATIONS)
         await self._conn.execute("""
         CREATE TABLE IF NOT EXISTS user_incubator (
             user_id           INTEGER NOT NULL,
@@ -765,9 +775,16 @@ class Database:
             (pet_catalog.MEGA_QUESTS["y"]["target"], now),
         )
         await self.conn.execute(
-            "UPDATE pet_mega_quests SET quest_type = 'deep_focus', target = ?, progress = 0, updated_at = ? "
-            "WHERE status = 'active' AND quest_type = 'study_minutes'",
-            (pet_catalog.MEGA_QUESTS["x"]["target"], now),
+            "UPDATE pet_mega_quests SET quest_type = 'deep_focus', target = ?, progress = 0, "
+            "secondary_type = ?, secondary_progress = 0, secondary_target = ?, updated_at = ? "
+            "WHERE status = 'active' AND choice = 'x' AND (secondary_type IS NULL OR secondary_target != ?)",
+            (
+                pet_catalog.MEGA_QUESTS["x"]["target"],
+                pet_catalog.MEGA_QUESTS["x"]["secondary_type"],
+                pet_catalog.MEGA_QUESTS["x"]["secondary_target"],
+                now,
+                pet_catalog.MEGA_QUESTS["x"]["secondary_target"],
+            ),
         )
         await self.conn.commit()
 
@@ -1937,6 +1954,7 @@ class Database:
             SELECT p.user_id, p.guild_id, p.species_id, p.level, p.equipped,
                    p.mega_form, p.mega_prompt_sent,
                    q.choice, q.target_form, q.quest_type, q.progress, q.target,
+                   q.secondary_type, q.secondary_progress, q.secondary_target,
                    COALESCE(q.status, 'pending_choice') AS status
             FROM user_pets p
             LEFT JOIN pet_mega_quests q
@@ -1997,25 +2015,31 @@ class Database:
             return {"success": True, "already_active": True, "switched": False, "quest": existing}
 
         switched = bool(existing and existing["status"] == "active" and existing["choice"] != choice)
+        sec_type = quest_def.get("secondary_type")
+        sec_target = int(quest_def.get("secondary_target") or 0)
         await self.conn.execute(
             """
             INSERT INTO pet_mega_quests
                 (user_id, guild_id, species_id, choice, target_form, quest_type,
-                 progress, target, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, ?)
+                 progress, target, secondary_type, secondary_progress, secondary_target,
+                 status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, 'active', ?, ?)
             ON CONFLICT(user_id, guild_id, species_id) DO UPDATE SET
                 choice = excluded.choice,
                 target_form = excluded.target_form,
                 quest_type = excluded.quest_type,
                 progress = 0,
                 target = excluded.target,
+                secondary_type = excluded.secondary_type,
+                secondary_progress = 0,
+                secondary_target = excluded.secondary_target,
                 status = 'active',
                 updated_at = excluded.updated_at
             """,
             (
                 user_id, guild_id, species_id, choice,
                 target_stage["name"], quest_def["quest_type"], quest_def["target"],
-                now, now,
+                sec_type, sec_target, now, now,
             ),
         )
         await self.conn.execute(
@@ -2029,10 +2053,10 @@ class Database:
     async def advance_mega_quest(
         self, user_id: int, guild_id: int, quest_type: str, amount: int, now: Optional[int] = None
     ) -> Optional[dict[str, Any]]:
-        """Advance the highest-priority active Mega Quest matching `quest_type`
-        (equipped pet first, then most recently selected). Returns progress info
-        (and `completed: True` if it just Mega Evolved), or None if no active
-        quest of `quest_type` exists."""
+        """Advance the highest-priority active Mega Quest with an incomplete
+        primary or secondary objective matching `quest_type` (equipped pet first,
+        then most recently selected). Returns progress info (and `completed: True`
+        if both primary and secondary objectives are now complete), or None."""
         if amount <= 0:
             return None
         cur = await self.conn.execute(
@@ -2042,11 +2066,15 @@ class Database:
             JOIN user_pets p
               ON p.user_id = q.user_id AND p.guild_id = q.guild_id AND p.species_id = q.species_id
             WHERE q.user_id = ? AND q.guild_id = ? AND q.status = 'active'
-              AND q.quest_type = ? AND p.mega_form IS NULL AND p.level >= ?
+              AND p.mega_form IS NULL AND p.level >= ?
+              AND (
+                  (q.quest_type = ? AND q.progress < q.target)
+                  OR (q.secondary_type = ? AND q.secondary_progress < q.secondary_target)
+              )
             ORDER BY p.equipped DESC, q.updated_at DESC
             LIMIT 1
             """,
-            (user_id, guild_id, quest_type, pet_catalog.MEGA_LEVEL),
+            (user_id, guild_id, pet_catalog.MEGA_LEVEL, quest_type, quest_type),
         )
         row = await cur.fetchone()
         if not row:
@@ -2054,17 +2082,25 @@ class Database:
 
         quest = dict(row)
         now = now if now is not None else int(time.time())
-        new_progress = min(quest["target"], quest["progress"] + amount)
-        completed = new_progress >= quest["target"]
+        new_progress = quest["progress"]
+        new_sec_progress = quest.get("secondary_progress") or 0
+        sec_target = quest.get("secondary_target") or 0
+
+        if quest["quest_type"] == quest_type and new_progress < quest["target"]:
+            new_progress = min(quest["target"], new_progress + amount)
+        if quest.get("secondary_type") == quest_type and new_sec_progress < sec_target:
+            new_sec_progress = min(sec_target, new_sec_progress + amount)
+
+        completed = (new_progress >= quest["target"]) and (new_sec_progress >= sec_target)
         species_id = quest["species_id"]
         old_stage = pet_catalog.stage_for_level(species_id, quest["level"], mega_form=None)
 
         if completed:
             target_form = quest["target_form"]
             await self.conn.execute(
-                "UPDATE pet_mega_quests SET progress = ?, status = 'completed', updated_at = ? "
+                "UPDATE pet_mega_quests SET progress = ?, secondary_progress = ?, status = 'completed', updated_at = ? "
                 "WHERE user_id = ? AND guild_id = ? AND species_id = ?",
-                (new_progress, now, user_id, guild_id, species_id),
+                (new_progress, new_sec_progress, now, user_id, guild_id, species_id),
             )
             await self.conn.execute(
                 "UPDATE user_pets SET mega_form = ? WHERE user_id = ? AND guild_id = ? AND species_id = ?",
@@ -2077,18 +2113,21 @@ class Database:
                 "completed": True,
                 "species_id": species_id,
                 "choice": quest["choice"],
-                "quest_type": quest_type,
+                "quest_type": quest["quest_type"],
                 "target_form": target_form,
                 "progress": new_progress,
                 "target": quest["target"],
+                "secondary_type": quest.get("secondary_type"),
+                "secondary_progress": new_sec_progress,
+                "secondary_target": sec_target,
                 "old_stage": old_stage,
                 "new_stage": new_stage,
             }
 
         await self.conn.execute(
-            "UPDATE pet_mega_quests SET progress = ?, updated_at = ? "
+            "UPDATE pet_mega_quests SET progress = ?, secondary_progress = ?, updated_at = ? "
             "WHERE user_id = ? AND guild_id = ? AND species_id = ?",
-            (new_progress, now, user_id, guild_id, species_id),
+            (new_progress, new_sec_progress, now, user_id, guild_id, species_id),
         )
         await self.conn.commit()
         return {
@@ -2096,24 +2135,27 @@ class Database:
             "completed": False,
             "species_id": species_id,
             "choice": quest["choice"],
-            "quest_type": quest_type,
+            "quest_type": quest["quest_type"],
             "target_form": quest["target_form"],
             "progress": new_progress,
             "target": quest["target"],
+            "secondary_type": quest.get("secondary_type"),
+            "secondary_progress": new_sec_progress,
+            "secondary_target": sec_target,
             "old_stage": old_stage,
         }
 
     async def reset_incomplete_deep_focus(
         self, user_id: int, guild_id: int, now: Optional[int] = None
     ) -> Optional[dict[str, Any]]:
-        """Reset any active `deep_focus` Mega Quest whose progress > 0 when a
-        session ends before reaching the 2-hour uninterrupted target."""
+        """Reset an active `deep_focus` timer if a session ended before hitting
+        the 2-hour unbroken target (preserves any completed 2h timer or trivia progress)."""
         cur = await self.conn.execute(
             """
             SELECT species_id, target_form, progress, target
             FROM pet_mega_quests
             WHERE user_id = ? AND guild_id = ? AND status = 'active'
-              AND quest_type = 'deep_focus' AND progress > 0
+              AND quest_type = 'deep_focus' AND progress > 0 AND progress < target
             LIMIT 1
             """,
             (user_id, guild_id),
@@ -2128,7 +2170,7 @@ class Database:
             UPDATE pet_mega_quests
             SET progress = 0, updated_at = ?
             WHERE user_id = ? AND guild_id = ? AND status = 'active'
-              AND quest_type = 'deep_focus' AND progress > 0
+              AND quest_type = 'deep_focus' AND progress > 0 AND progress < target
             """,
             (now, user_id, guild_id),
         )

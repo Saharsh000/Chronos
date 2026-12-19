@@ -46,7 +46,14 @@ class PetsApiTests(WebCase):
         self.assertEqual(res["new_stage"]["name"], "Charizard")
         st, mq = await self.post("/api/pets/megaquest", {"species": "charmander", "choice": "x"})
         self.assertEqual((st, mq["quest"]["target_form"]), (200, "Mega Charizard X"))
-        await self.db.advance_mega_quest(UID, GID, "deep_focus", 7200)
+        # Path X needs BOTH 2h unbroken subject study AND 5 correct trivia
+        p1 = await self.db.advance_mega_quest(UID, GID, "deep_focus", 7200)
+        self.assertFalse(p1["completed"])
+        for _ in range(4):
+            tr_x = await self.db.record_trivia_attempt(UID, GID, correct=True, marks=4, coins_won=50)
+            self.assertFalse(tr_x["mega_quest_result"]["completed"])
+        tr_x_done = await self.db.record_trivia_attempt(UID, GID, correct=True, marks=4, coins_won=50)
+        self.assertTrue(tr_x_done["mega_quest_result"]["completed"])
         st, mine = await self.get("/api/pets")
         self.assertEqual({p["species_id"] for p in mine["pets"]}, {"bulbasaur", "charmander"})
         self.assertEqual(next(p for p in mine["pets"] if p["equipped"])["stage"]["name"], "Mega Charizard X")

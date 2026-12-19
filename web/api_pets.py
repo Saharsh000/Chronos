@@ -55,6 +55,9 @@ def pet_block(row: dict[str, Any], quest: Optional[dict[str, Any]] = None) -> di
             "quest_type": quest.get("quest_type") if quest else None,
             "progress": quest.get("progress", 0) if quest else 0,
             "target": quest.get("target", 0) if quest else 0,
+            "secondary_type": quest.get("secondary_type") if quest else None,
+            "secondary_progress": quest.get("secondary_progress", 0) if quest else 0,
+            "secondary_target": quest.get("secondary_target", 0) if quest else 0,
             "dual": pet_catalog.has_dual_mega(sid),
             "options": [
                 {

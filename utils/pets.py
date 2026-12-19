@@ -59,17 +59,22 @@ MEGA_QUESTS: dict[str, dict[str, Any]] = {
         "choice": "x",
         "quest_type": "deep_focus",
         "target": 120 * 60,  # 2 hours (120m) in one uninterrupted subject session
+        "secondary_type": "trivia_correct",
+        "secondary_target": 5,  # plus 5 correct JEE Trivia questions
         "label": "Trial of Endurance",
-        "short": "2h Unbroken",
+        "short": "2h + 5 Trivia",
         "description": (
             "Complete **2 hours (120m)** in a **single uninterrupted subject session** "
-            "(`.start phy`/`chem`/`math`) \u2014 stopping early or AFK-timing out resets progress"
+            "(`.start phy`/`chem`/`math`) **AND** answer **5 JEE Trivia questions correctly** (`.trivia`) "
+            "\u2014 stopping early or AFK-timing out resets the 2h timer"
         ),
     },
     "y": {
         "choice": "y",
         "quest_type": "trivia_correct",
         "target": 10,
+        "secondary_type": None,
+        "secondary_target": 0,
         "label": "Trial of Mastery",
         "short": "10 Trivia",
         "description": "Answer **10 JEE Trivia questions correctly** (`.trivia`)",
