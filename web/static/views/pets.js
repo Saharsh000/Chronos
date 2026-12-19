@@ -54,11 +54,13 @@ export default async function pets(root, ctx) {
       toast(`Sold ${r.qty} × ${r.food.name} for ${num(r.refund)} coins.`, { kind: 'good', title: 'Sold' }); qtyFeed[f.id] = 1; await load();
     });
   }
-  async function equip(p, btn) { await act(btn, async () => { await post('/api/pets/equip', { species: p.species_id }); toast(`${p.nickname} is now your active pet. It earns XP while you study.`, { kind: 'good', title: 'Equipped' }); await load(); }); }
-  async function rename(p) {
-    const name = await askText('Rename pet', { label: `New nickname for ${p.default_name} (32 characters max)`, value: p.nickname, max: 32, confirm: 'Rename' });
-    if (!name) return;
-    try { await post('/api/pets/nickname', { species: p.species_id, nickname: name }); toast(`${p.nickname} is now called ${name}.`, { kind: 'good', title: 'Renamed' }); await load(); } catch (e) { toast(e.message, { kind: 'bad' }); }
+  async function equip(p, btn) { await act(btn, async () => { await post('/api/pets/equip', { species: p.species_id }); toast(`${p.stage.name} is now your active pet. It earns XP while you study.`, { kind: 'good', title: 'Equipped' }); await load(); }); }
+  async function chooseMega(p, choice, btn) {
+    await act(btn, async () => {
+      const r = await post('/api/pets/megaquest', { species: p.species_id, choice });
+      toast(`Started ${choice.toUpperCase()} trial for ${r.quest.target_form}!`, { kind: 'good', title: 'Mega Quest' });
+      await load();
+    });
   }
   async function buyPet(sp, btn) {
     await act(btn, async () => {
@@ -76,19 +78,34 @@ export default async function pets(root, ctx) {
   }
 
   // ---------------------------------------------------------------- views
+  function megaPanel(p) {
+    const mq = p.mega_quest; if (!mq) return null;
+    const fmt = (q) => q.quest_type === 'study_minutes' ? `${Math.floor(q.progress / 60)}m / ${Math.floor(q.target / 60)}m studied` : `${q.progress} / ${q.target} milestones`;
+    return h('div', { class: 'panel stack', style: { width: '100%' } },
+      h('b', mq.status === 'active' ? `Mega Quest: ${mq.target_form} (${fmt(mq)})` : 'Mega Evolution Quest (Choose X or Y)'),
+      mq.status === 'active' ? bar(mq.progress / Math.max(1, mq.target), { color: p.tier.color }) : null,
+      d.me ? h('div', { class: 'row' }, mq.options.map((opt) => h('button', {
+        class: `btn sm ${mq.choice === opt.choice ? 'primary' : ''}`,
+        onClick: (e) => chooseMega(p, opt.choice, e.currentTarget),
+      }, `${mq.dual ? `${opt.target_form}: ` : `Trial ${opt.choice.toUpperCase()}: `}${opt.short}`))) : null);
+  }
+
   function heroPet(p) {
     const tc = p.tier.color;
-    const nodes = p.stages.map((s) => h('div', { class: `node ${p.level >= s.level ? 'reached' : ''} ${s.name === p.stage.name ? 'current' : ''}` }, sprite(s, 56), h('b', s.name), h('span', `Lv. ${s.level}`)));
+    const reachedNode = (s) => s.badge === 'mega' ? p.mega_form === s.name : p.level >= s.level;
+    const nodes = p.stages.map((s) => h('div', { class: `node ${reachedNode(s) ? 'reached' : ''} ${s.name === p.stage.name ? 'current' : ''}` }, sprite(s, 56), h('b', s.name), h('span', s.badge === 'mega' ? `Lv. ${s.level} Quest` : `Lv. ${s.level}`)));
     const nx = p.next_stage;
+    const evoText = p.mega_quest ? 'Complete a Mega Quest below to Mega Evolve.' : (nx ? (nx.badge === 'mega' ? `Mega Quest unlocks at level ${nx.level}.` : `Next evolution: ${nx.name} at level ${nx.level}.`) : 'Fully evolved.');
     return h('div', { class: 'hero-pet', style: { '--tc': tc } },
       h('div', { class: 'stage' }, sprite(p.stage, 160)),
       h('div', { class: 'stack', style: { gap: '4px' } },
-        h('h2', p.nickname, p.equipped ? h('span', { class: 'tag good' }, 'Equipped') : null, h('span', { class: 'tag tier-tag' }, p.tier.label)),
-        h('div', { class: 'mute' }, `${p.stage.name} · ${p.stage.badge_label} · ${p.archetype}`), p.desc ? h('div', { class: 'faint' }, p.desc) : null),
+        h('h2', p.stage.name, p.equipped ? h('span', { class: 'tag good' }, 'Equipped') : null, h('span', { class: 'tag tier-tag' }, p.tier.label)),
+        h('div', { class: 'mute' }, `${p.stage.badge_label} · ${p.archetype}`), p.desc ? h('div', { class: 'faint' }, p.desc) : null),
       h('div', { class: 'xp-line' }, h('div', { class: 'nums' }, h('b', `Level ${p.level}`), h('span', `${num(p.xp_into)} / ${num(p.xp_needed)} XP`)), bar(p.xp_into / p.xp_needed, { color: tc, lg: true }),
-        h('div', { class: 'faint' }, nx ? `Next evolution: ${nx.name} at level ${nx.level}.` : 'Fully evolved.')),
+        h('div', { class: 'faint' }, evoText)),
+      megaPanel(p),
       p.stages.length > 1 ? h('div', { class: 'evo', 'aria-label': 'Evolution line' }, nodes) : null,
-      d.me ? h('div', { class: 'row' }, p.equipped ? null : h('button', { class: 'btn primary', onClick: (e) => equip(p, e.currentTarget) }, 'Equip'), h('button', { class: 'btn', onClick: () => rename(p) }, 'Rename')) : null);
+      d.me && !p.equipped ? h('div', { class: 'row' }, h('button', { class: 'btn primary', onClick: (e) => equip(p, e.currentTarget) }, 'Equip')) : null);
   }
 
   function feedPanel() {

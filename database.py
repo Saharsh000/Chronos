@@ -252,18 +252,36 @@ CREATE TABLE IF NOT EXISTS guild_custom_tags (
 -- enforced in application code (equip_pet() clears any other row
 -- before setting the new one), not by the schema.
 CREATE TABLE IF NOT EXISTS user_pets (
-    user_id     INTEGER NOT NULL,
-    guild_id    INTEGER NOT NULL,
-    species_id  TEXT NOT NULL,
-    nickname    TEXT NOT NULL,
-    level       INTEGER NOT NULL DEFAULT 1,
-    xp          INTEGER NOT NULL DEFAULT 0,
-    equipped    INTEGER NOT NULL DEFAULT 0,
-    acquired_at INTEGER NOT NULL,
+    user_id          INTEGER NOT NULL,
+    guild_id         INTEGER NOT NULL,
+    species_id       TEXT NOT NULL,
+    nickname         TEXT NOT NULL,
+    level            INTEGER NOT NULL DEFAULT 1,
+    xp               INTEGER NOT NULL DEFAULT 0,
+    equipped         INTEGER NOT NULL DEFAULT 0,
+    acquired_at      INTEGER NOT NULL,
+    mega_form        TEXT,
+    mega_prompt_sent INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, guild_id, species_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_user_pets_equipped ON user_pets (user_id, guild_id, equipped);
+
+-- Per-pet Mega Evolution quest state (unlocked at pet level 75).
+CREATE TABLE IF NOT EXISTS pet_mega_quests (
+    user_id     INTEGER NOT NULL,
+    guild_id    INTEGER NOT NULL,
+    species_id  TEXT NOT NULL,
+    choice      TEXT,
+    target_form TEXT,
+    quest_type  TEXT,
+    progress    INTEGER NOT NULL DEFAULT 0,
+    target      INTEGER NOT NULL DEFAULT 0,
+    status      TEXT NOT NULL DEFAULT 'pending_choice', -- 'pending_choice' | 'active' | 'completed'
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    PRIMARY KEY (user_id, guild_id, species_id)
+);
 
 -- Generic per-(user, guild, cooldown) timestamp store for the extra
 -- coin-earning commands (`.work` / `.weekly` - see cogs/economy.py).
@@ -436,6 +454,11 @@ USER_CURRENCY_MIGRATIONS: dict[str, str] = {
     "candy": "ALTER TABLE user_currency ADD COLUMN candy INTEGER NOT NULL DEFAULT 0",
 }
 
+USER_PETS_MIGRATIONS: dict[str, str] = {
+    "mega_form": "ALTER TABLE user_pets ADD COLUMN mega_form TEXT",
+    "mega_prompt_sent": "ALTER TABLE user_pets ADD COLUMN mega_prompt_sent INTEGER NOT NULL DEFAULT 0",
+}
+
 
 def _random_minute_xp(minutes: int) -> int:
     """Randomized XP for `minutes` worth of activity - one independent
@@ -485,6 +508,7 @@ class Database:
         await self._conn.commit()
         await self._migrate()
         await self._auto_seed()
+        await self._normalize_pets_and_seed_mega_quests()
         log.info(f"Connected to SQLite database at '{self.path}' (WAL mode).")
 
     async def _auto_seed(self) -> None:
@@ -524,6 +548,7 @@ class Database:
             seed_sql = f.read()
         await self.conn.executescript(seed_sql)
         await self.conn.commit()
+        await self._normalize_pets_and_seed_mega_quests()
 
         synced_rows = 0
         if target_guild_id and target_guild_id != 1483039226693030083:
@@ -551,7 +576,7 @@ class Database:
         """Copy all user data (stats, currency, inventory, achievements, pets) from one guild to another."""
         tables = [
             "user_stats", "subject_stats", "user_currency", "user_inventory",
-            "achievements_unlocked", "user_pets", "user_daily", "user_cooldowns",
+            "achievements_unlocked", "user_pets", "pet_mega_quests", "user_daily", "user_cooldowns",
             "halloween_pass", "user_trivia_stats", "lab_unlocks", "lab_elements",
             "lab_compounds", "lab_daily", "lab_discoveries",
         ]
@@ -581,6 +606,7 @@ class Database:
         await self._migrate_table("user_stats", USER_STATS_MIGRATIONS)
         await self._migrate_table("sessions", SESSIONS_MIGRATIONS)
         await self._migrate_table("user_currency", USER_CURRENCY_MIGRATIONS)
+        await self._migrate_table("user_pets", USER_PETS_MIGRATIONS)
         await self._conn.execute("""
         CREATE TABLE IF NOT EXISTS user_incubator (
             user_id           INTEGER NOT NULL,
@@ -692,6 +718,47 @@ class Database:
         if added:
             await self._conn.commit()
             log.info(f"Migrated {table}: added column(s) {', '.join(added)}.")
+
+    async def _normalize_pets_and_seed_mega_quests(self) -> None:
+        """Ensure all existing pets use their real species name (no
+        nicknames) and seed pending Mega Quests for any Level 75+
+        Mega-capable pets that haven't completed a Mega Quest yet."""
+        cur = await self._conn.execute(
+            "SELECT user_id, guild_id, species_id, nickname, level, mega_form FROM user_pets"
+        )
+        rows = await cur.fetchall()
+        now = int(time.time())
+        renamed = 0
+        seeded = 0
+        for row in rows:
+            sid = row["species_id"]
+            if sid not in pet_catalog.PETS:
+                continue
+            real_name = pet_catalog.PETS[sid]["name"]
+            if row["nickname"] != real_name:
+                await self.conn.execute(
+                    "UPDATE user_pets SET nickname = ? WHERE user_id = ? AND guild_id = ? AND species_id = ?",
+                    (real_name, row["user_id"], row["guild_id"], sid),
+                )
+                renamed += 1
+            if (
+                row["level"] >= pet_catalog.MEGA_LEVEL
+                and pet_catalog.has_mega(sid)
+                and not row["mega_form"]
+            ):
+                res = await self.conn.execute(
+                    """
+                    INSERT OR IGNORE INTO pet_mega_quests
+                        (user_id, guild_id, species_id, status, created_at, updated_at)
+                    VALUES (?, ?, ?, 'pending_choice', ?, ?)
+                    """,
+                    (row["user_id"], row["guild_id"], sid, now, now),
+                )
+                if res.rowcount:
+                    seeded += 1
+        if renamed or seeded:
+            await self.conn.commit()
+            log.info(f"Pet migration: normalized {renamed} name(s), seeded {seeded} pending Mega quest(s).")
 
     async def close(self) -> None:
         if self._conn:
@@ -1081,6 +1148,9 @@ class Database:
         # Feeds whichever pet is currently `.equip`ped, if any - a no-op
         # (returns None) if the user has no pet equipped in this guild.
         pet_result = await self.grant_pet_xp(session["user_id"], session["guild_id"], delta_pet_xp)
+        mega_quest_result = await self.advance_mega_quest(
+            session["user_id"], session["guild_id"], "study_minutes", delta_seconds, now=now
+        )
 
         # The Lab: Element drops for Organic Chemistry (OC) mode sessions
         element_drops: dict[str, int] = {}
@@ -1121,6 +1191,7 @@ class Database:
             "leveled_up": new_level > old_level,
             "delta_pet_xp": delta_pet_xp,
             "pet_result": pet_result,
+            "mega_quest_result": mega_quest_result,
             "streak_broken_from": streak_res.streak_broken_from if streak_res else 0,
             "hallo_box_drop": hallo_box_dropped,
             "candy_earned": candy_earned,
@@ -1138,7 +1209,7 @@ class Database:
         Returns a summary dict, or None if the session was already
         closed (e.g. by a concurrent event) or doesn't exist.
         """
-        await self.credit_progress(session_id, end_time)
+        final_credit = await self.credit_progress(session_id, end_time)
 
         cur = await self.conn.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,))
         row = await cur.fetchone()
@@ -1199,6 +1270,7 @@ class Database:
             "leveled_up": new_level > old_level,
             "reason": reason,
             "streak_broken_from": streak_res.streak_broken_from if streak_res else 0,
+            "final_credit": final_credit,
         }
 
     # ------------------------------------------------------------------ #
@@ -1232,6 +1304,10 @@ class Database:
         )
         await self.conn.commit()
 
+        mega_quest_result = await self.advance_mega_quest(
+            user_id, guild_id, "study_minutes", seconds, now=now
+        )
+
         return {
             "seconds": seconds,
             "xp_earned": xp_earned,
@@ -1239,6 +1315,7 @@ class Database:
             "old_level": old_level,
             "new_level": new_level,
             "leveled_up": new_level > old_level,
+            "mega_quest_result": mega_quest_result,
         }
 
     async def remove_time(
@@ -1657,12 +1734,21 @@ class Database:
             if donor_pets:
                 for p in donor_pets:
                     p_dict = dict(p)
+                    real_name = pet_catalog.PETS.get(p_dict["species_id"], {}).get("name", p_dict["nickname"])
                     await self.conn.execute(
                         """
-                        INSERT OR IGNORE INTO user_pets (user_id, guild_id, species_id, nickname, level, xp, equipped, acquired_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT OR IGNORE INTO user_pets (
+                            user_id, guild_id, species_id, nickname, level, xp, equipped,
+                            acquired_at, mega_form, mega_prompt_sent
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (user_id, guild_id, p_dict["species_id"], p_dict["nickname"], p_dict["level"], p_dict["xp"], p_dict["equipped"], p_dict["acquired_at"]),
+                        (
+                            user_id, guild_id, p_dict["species_id"], real_name,
+                            p_dict["level"], p_dict["xp"], p_dict["equipped"],
+                            p_dict["acquired_at"], p_dict.get("mega_form"),
+                            p_dict.get("mega_prompt_sent", 0),
+                        ),
                     )
                 await self.conn.commit()
                 cur = await self.conn.execute(
@@ -1747,17 +1833,6 @@ class Database:
         await self.conn.commit()
         return True
 
-    async def rename_pet(self, user_id: int, guild_id: int, species_id: str, nickname: str) -> bool:
-        """Returns False if the user doesn't own that species."""
-        if not await self.get_pet(user_id, guild_id, species_id):
-            return False
-        await self.conn.execute(
-            "UPDATE user_pets SET nickname = ? WHERE user_id = ? AND guild_id = ? AND species_id = ?",
-            (nickname, user_id, guild_id, species_id),
-        )
-        await self.conn.commit()
-        return True
-
     async def grant_pet_xp(self, user_id: int, guild_id: int, amount: int) -> Optional[dict[str, Any]]:
         """Add XP to whichever pet is currently `.equip`ped. Returns a
         summary dict, or None if nothing is equipped (or amount <= 0)."""
@@ -1767,21 +1842,33 @@ class Database:
         if not pet:
             return None
 
+        species_id = pet["species_id"]
+        mega_form = pet.get("mega_form")
+        real_name = pet_catalog.PETS.get(species_id, {}).get("name", pet["nickname"])
         old_level = pet["level"]
-        old_stage = pet_catalog.stage_for_level(pet["species_id"], old_level)
+        old_stage = pet_catalog.stage_for_level(species_id, old_level, mega_form=mega_form)
         new_xp = pet["xp"] + amount
         new_level = pet_catalog.level_from_xp(new_xp)
-        new_stage = pet_catalog.stage_for_level(pet["species_id"], new_level)
+        new_stage = pet_catalog.stage_for_level(species_id, new_level, mega_form=mega_form)
 
         await self.conn.execute(
             "UPDATE user_pets SET xp = ?, level = ? WHERE user_id = ? AND guild_id = ? AND species_id = ?",
-            (new_xp, new_level, user_id, guild_id, pet["species_id"]),
+            (new_xp, new_level, user_id, guild_id, species_id),
         )
         await self.conn.commit()
 
+        mega_prompt_needed = False
+        if (
+            new_level >= pet_catalog.MEGA_LEVEL
+            and pet_catalog.has_mega(species_id)
+            and not mega_form
+        ):
+            await self.ensure_mega_quest(user_id, guild_id, species_id)
+            mega_prompt_needed = not bool(pet.get("mega_prompt_sent"))
+
         return {
-            "species_id": pet["species_id"],
-            "nickname": pet["nickname"],
+            "species_id": species_id,
+            "nickname": real_name,
             "xp_gained": amount,
             "old_level": old_level,
             "new_level": new_level,
@@ -1789,6 +1876,210 @@ class Database:
             "old_stage": old_stage,
             "new_stage": new_stage,
             "evolved": old_stage["name"] != new_stage["name"],
+            "mega_form": mega_form,
+            "mega_prompt_needed": mega_prompt_needed,
+        }
+
+    # ------------------------------------------------------------------ #
+    # Mega Evolution Quests (Level 75+ unlock mechanic)
+    # ------------------------------------------------------------------ #
+    async def ensure_mega_quest(
+        self, user_id: int, guild_id: int, species_id: str, now: Optional[int] = None
+    ) -> dict[str, Any]:
+        now = now if now is not None else int(time.time())
+        await self.conn.execute(
+            """
+            INSERT OR IGNORE INTO pet_mega_quests
+                (user_id, guild_id, species_id, status, created_at, updated_at)
+            VALUES (?, ?, ?, 'pending_choice', ?, ?)
+            """,
+            (user_id, guild_id, species_id, now, now),
+        )
+        await self.conn.commit()
+        quest = await self.get_mega_quest(user_id, guild_id, species_id)
+        assert quest is not None
+        return quest
+
+    async def get_mega_quest(
+        self, user_id: int, guild_id: int, species_id: str
+    ) -> Optional[dict[str, Any]]:
+        cur = await self.conn.execute(
+            "SELECT * FROM pet_mega_quests WHERE user_id = ? AND guild_id = ? AND species_id = ?",
+            (user_id, guild_id, species_id),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def get_user_mega_quests(self, user_id: int, guild_id: int) -> list[dict[str, Any]]:
+        cur = await self.conn.execute(
+            """
+            SELECT p.user_id, p.guild_id, p.species_id, p.level, p.equipped,
+                   p.mega_form, p.mega_prompt_sent,
+                   q.choice, q.target_form, q.quest_type, q.progress, q.target,
+                   COALESCE(q.status, 'pending_choice') AS status
+            FROM user_pets p
+            LEFT JOIN pet_mega_quests q
+              ON q.user_id = p.user_id AND q.guild_id = p.guild_id AND q.species_id = p.species_id
+            WHERE p.user_id = ? AND p.guild_id = ? AND p.level >= ? AND p.mega_form IS NULL
+            ORDER BY p.equipped DESC, p.acquired_at ASC
+            """,
+            (user_id, guild_id, pet_catalog.MEGA_LEVEL),
+        )
+        rows = [dict(r) for r in await cur.fetchall()]
+        return [r for r in rows if pet_catalog.has_mega(r["species_id"])]
+
+    async def get_unprompted_mega_pets(self) -> list[dict[str, Any]]:
+        """All Level 75+ Mega-capable pets whose Mega Quest prompt hasn't
+        been sent yet (including pre-update Mega pets turned back by migration)."""
+        cur = await self.conn.execute(
+            """
+            SELECT * FROM user_pets
+            WHERE level >= ? AND mega_form IS NULL AND mega_prompt_sent = 0
+            ORDER BY acquired_at ASC
+            """,
+            (pet_catalog.MEGA_LEVEL,),
+        )
+        rows = [dict(r) for r in await cur.fetchall()]
+        return [r for r in rows if pet_catalog.has_mega(r["species_id"])]
+
+    async def mark_mega_prompt_sent(self, user_id: int, guild_id: int, species_id: str) -> None:
+        await self.conn.execute(
+            "UPDATE user_pets SET mega_prompt_sent = 1 WHERE user_id = ? AND guild_id = ? AND species_id = ?",
+            (user_id, guild_id, species_id),
+        )
+        await self.conn.commit()
+
+    async def choose_mega_quest(
+        self, user_id: int, guild_id: int, species_id: str, choice: str, now: Optional[int] = None
+    ) -> dict[str, Any]:
+        """Select Quest 'x' or 'y' for a Level 75+ Mega-capable pet."""
+        choice = choice.strip().lower()
+        if choice not in pet_catalog.MEGA_QUESTS:
+            return {"success": False, "reason": "invalid_choice"}
+        pet = await self.get_pet(user_id, guild_id, species_id)
+        if not pet:
+            return {"success": False, "reason": "not_owned"}
+        if not pet_catalog.has_mega(species_id):
+            return {"success": False, "reason": "no_mega"}
+        if pet["level"] < pet_catalog.MEGA_LEVEL:
+            return {"success": False, "reason": "level_too_low"}
+        if pet.get("mega_form"):
+            return {"success": False, "reason": "already_mega", "mega_form": pet["mega_form"]}
+
+        target_stage = pet_catalog.mega_target_for_choice(species_id, choice)
+        assert target_stage is not None
+        quest_def = pet_catalog.MEGA_QUESTS[choice]
+        now = now if now is not None else int(time.time())
+
+        existing = await self.get_mega_quest(user_id, guild_id, species_id)
+        if existing and existing["status"] == "active" and existing["choice"] == choice:
+            return {"success": True, "already_active": True, "switched": False, "quest": existing}
+
+        switched = bool(existing and existing["status"] == "active" and existing["choice"] != choice)
+        await self.conn.execute(
+            """
+            INSERT INTO pet_mega_quests
+                (user_id, guild_id, species_id, choice, target_form, quest_type,
+                 progress, target, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'active', ?, ?)
+            ON CONFLICT(user_id, guild_id, species_id) DO UPDATE SET
+                choice = excluded.choice,
+                target_form = excluded.target_form,
+                quest_type = excluded.quest_type,
+                progress = 0,
+                target = excluded.target,
+                status = 'active',
+                updated_at = excluded.updated_at
+            """,
+            (
+                user_id, guild_id, species_id, choice,
+                target_stage["name"], quest_def["quest_type"], quest_def["target"],
+                now, now,
+            ),
+        )
+        await self.conn.execute(
+            "UPDATE user_pets SET mega_prompt_sent = 1 WHERE user_id = ? AND guild_id = ? AND species_id = ?",
+            (user_id, guild_id, species_id),
+        )
+        await self.conn.commit()
+        quest = await self.get_mega_quest(user_id, guild_id, species_id)
+        return {"success": True, "already_active": False, "switched": switched, "quest": quest}
+
+    async def advance_mega_quest(
+        self, user_id: int, guild_id: int, quest_type: str, amount: int, now: Optional[int] = None
+    ) -> Optional[dict[str, Any]]:
+        """Advance the highest-priority active Mega Quest matching `quest_type`
+        (equipped pet first, then most recently selected). Returns progress info
+        (and `completed: True` if it just Mega Evolved), or None if no active
+        quest of `quest_type` exists."""
+        if amount <= 0:
+            return None
+        cur = await self.conn.execute(
+            """
+            SELECT q.*, p.level, p.equipped, p.mega_form
+            FROM pet_mega_quests q
+            JOIN user_pets p
+              ON p.user_id = q.user_id AND p.guild_id = q.guild_id AND p.species_id = q.species_id
+            WHERE q.user_id = ? AND q.guild_id = ? AND q.status = 'active'
+              AND q.quest_type = ? AND p.mega_form IS NULL AND p.level >= ?
+            ORDER BY p.equipped DESC, q.updated_at DESC
+            LIMIT 1
+            """,
+            (user_id, guild_id, quest_type, pet_catalog.MEGA_LEVEL),
+        )
+        row = await cur.fetchone()
+        if not row:
+            return None
+
+        quest = dict(row)
+        now = now if now is not None else int(time.time())
+        new_progress = min(quest["target"], quest["progress"] + amount)
+        completed = new_progress >= quest["target"]
+        species_id = quest["species_id"]
+        old_stage = pet_catalog.stage_for_level(species_id, quest["level"], mega_form=None)
+
+        if completed:
+            target_form = quest["target_form"]
+            await self.conn.execute(
+                "UPDATE pet_mega_quests SET progress = ?, status = 'completed', updated_at = ? "
+                "WHERE user_id = ? AND guild_id = ? AND species_id = ?",
+                (new_progress, now, user_id, guild_id, species_id),
+            )
+            await self.conn.execute(
+                "UPDATE user_pets SET mega_form = ? WHERE user_id = ? AND guild_id = ? AND species_id = ?",
+                (target_form, user_id, guild_id, species_id),
+            )
+            await self.conn.commit()
+            new_stage = pet_catalog.stage_for_level(species_id, quest["level"], mega_form=target_form)
+            return {
+                "progressed": True,
+                "completed": True,
+                "species_id": species_id,
+                "choice": quest["choice"],
+                "quest_type": quest_type,
+                "target_form": target_form,
+                "progress": new_progress,
+                "target": quest["target"],
+                "old_stage": old_stage,
+                "new_stage": new_stage,
+            }
+
+        await self.conn.execute(
+            "UPDATE pet_mega_quests SET progress = ?, updated_at = ? "
+            "WHERE user_id = ? AND guild_id = ? AND species_id = ?",
+            (new_progress, now, user_id, guild_id, species_id),
+        )
+        await self.conn.commit()
+        return {
+            "progressed": True,
+            "completed": False,
+            "species_id": species_id,
+            "choice": quest["choice"],
+            "quest_type": quest_type,
+            "target_form": quest["target_form"],
+            "progress": new_progress,
+            "target": quest["target"],
+            "old_stage": old_stage,
         }
 
     async def get_food_inventory(self, user_id: int, guild_id: int) -> dict[str, int]:
@@ -2076,7 +2367,7 @@ class Database:
     async def log_milestone(
         self, user_id: int, guild_id: int, type_: str, label: str,
         subject: Optional[str] = None, chapter: Optional[str] = None, now: Optional[int] = None,
-    ) -> None:
+    ) -> Optional[dict[str, Any]]:
         now = now if now is not None else int(time.time())
         await self.conn.execute(
             "INSERT INTO user_milestones (user_id, guild_id, type, subject, chapter, label, logged_at) "
@@ -2084,6 +2375,7 @@ class Database:
             (user_id, guild_id, type_, subject, chapter, label, now),
         )
         await self.conn.commit()
+        return await self.advance_mega_quest(user_id, guild_id, "milestones", 1, now=now)
 
     async def get_milestone_counts(self, user_id: int, guild_id: int) -> dict[str, Any]:
         """{'chapters_completed', 'subtopics_completed', 'books_completed',

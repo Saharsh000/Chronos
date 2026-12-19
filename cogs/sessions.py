@@ -29,6 +29,7 @@ import config
 from utils import embeds
 from utils import emojis
 from utils import lab as lab_catalog
+from utils.mega_ui import MegaQuestView, build_mega_prompt_embed, build_mega_unlocked_embed
 from utils.stats_card import render_session_summary_card_sync
 from utils.subjects import SUBJECT_ALIASES, SUBJECT_HINT, SUBJECT_INFO, detect_subject, normalize_subject_key
 from utils.time_format import discord_timestamp, format_duration
@@ -290,6 +291,18 @@ class Sessions(commands.Cog, name="Sessions"):
         else:
             await ctx.send(embed=embed)
 
+        final_credit = result.get("final_credit")
+        if final_credit:
+            if final_credit.get("pet_result"):
+                await self._announce_pet_progress(
+                    ctx.author.id, ctx.guild.id, final_credit["pet_result"], fallback_channel=ctx.channel
+                )
+            mega_res = final_credit.get("mega_quest_result")
+            if mega_res and mega_res.get("completed"):
+                await self._announce_mega_completion(
+                    ctx.author.id, ctx.guild.id, mega_res, fallback_channel=ctx.channel
+                )
+
         if result.get("streak_broken_from", 0) > 0:
             broken_from = result["streak_broken_from"]
             penalty = min(
@@ -336,6 +349,9 @@ class Sessions(commands.Cog, name="Sessions"):
                     await self._announce_level_up(credit)
                 if credit.get("pet_result"):
                     await self._announce_pet_progress(credit["user_id"], credit["guild_id"], credit["pet_result"])
+                mega_res = credit.get("mega_quest_result")
+                if mega_res and mega_res.get("completed"):
+                    await self._announce_mega_completion(credit["user_id"], credit["guild_id"], mega_res)
                 # Halloween drop announcements — COMPLETELY COMMENTED OUT (event ended)
                 # if credit.get("hallo_box_drop"):
                 #     await self._announce_box_drop(credit["user_id"], credit["guild_id"], credit["hallo_box_drop"], credit.get("subject"))
@@ -437,44 +453,112 @@ class Sessions(commands.Cog, name="Sessions"):
         except discord.HTTPException:
             pass
 
-    async def _announce_pet_progress(self, user_id: int, guild_id: int, pet_result: dict) -> None:
-        """Announce a mid-session pet level-up or evolution, mirroring
-        _announce_level_up above but for the equipped pet (see
-        grant_pet_xp in database.py)."""
-        if not (pet_result["evolved"] or pet_result["leveled_up"]):
-            return
+    async def _send_pet_message(
+        self,
+        user_id: int,
+        guild_id: int,
+        embed: discord.Embed,
+        view: Optional[discord.ui.View] = None,
+        mention_user: bool = False,
+        fallback_channel: Optional[discord.abc.Messageable] = None,
+    ) -> bool:
         guild_config = await self.db.get_guild_config(guild_id)
         channel_id = guild_config.get("checkin_channel_id")
         channel = self.bot.get_channel(channel_id) if channel_id else None
-        if channel is None:
-            return
-        if pet_result["evolved"]:
-            log.info(
-                f"PET EVOLVE    | user={user_id} pet={pet_result['species_id']} -> "
-                f"{pet_result['new_stage']['name']} (mid-session)"
+        target = channel or fallback_channel
+        content = f"<@{user_id}>" if mention_user else None
+
+        if target is not None:
+            try:
+                await target.send(content=content, embed=embed, view=view)
+                return True
+            except discord.HTTPException:
+                pass
+
+        guild = self.bot.get_guild(guild_id)
+        member = guild.get_member(user_id) if guild else None
+        if member is not None:
+            try:
+                await member.send(embed=embed, view=view)
+                return True
+            except discord.HTTPException:
+                pass
+        return False
+
+    async def _announce_pet_progress(
+        self,
+        user_id: int,
+        guild_id: int,
+        pet_result: dict,
+        fallback_channel: Optional[discord.abc.Messageable] = None,
+    ) -> None:
+        """Announce a mid-session pet level-up, evolution, or Level 75 Mega Quest prompt."""
+        if pet_result["evolved"] or pet_result["leveled_up"]:
+            if pet_result["evolved"]:
+                log.info(
+                    f"PET EVOLVE    | user={user_id} pet={pet_result['species_id']} -> "
+                    f"{pet_result['new_stage']['name']} (mid-session)"
+                )
+                embed = embeds.base_embed(
+                    title="\u2728 Pet Evolved!",
+                    description=(
+                        f"<@{user_id}>'s **{pet_result['old_stage']['name']}** evolved into "
+                        f"**{pet_result['new_stage']['name']}**!"
+                    ),
+                    color=embeds.COLOR_LEVELUP,
+                )
+                embed.set_thumbnail(url=pet_result["new_stage"]["sprite"])
+            else:
+                log.info(f"PET LEVEL UP  | user={user_id} pet={pet_result['species_id']} -> level {pet_result['new_level']} (mid-session)")
+                embed = embeds.base_embed(
+                    title="\U0001F43E Pet Level Up!",
+                    description=(
+                        f"<@{user_id}>'s **{pet_result['new_stage']['name']}** reached "
+                        f"**Level {pet_result['new_level']}**!"
+                    ),
+                    color=embeds.COLOR_LEVELUP,
+                )
+            await self._send_pet_message(user_id, guild_id, embed, fallback_channel=fallback_channel)
+
+        if pet_result.get("mega_prompt_needed"):
+            sid = pet_result["species_id"]
+            quest = await self.db.get_mega_quest(user_id, guild_id, sid)
+            prompt_embed = build_mega_prompt_embed(
+                sid, pet_result["new_level"], quest=quest, prefix=config.PREFIX
             )
-            embed = embeds.base_embed(
-                title="\u2728 Pet Evolved!",
-                description=(
-                    f"<@{user_id}>'s **{pet_result['nickname']}** evolved: "
-                    f"{pet_result['old_stage']['name']} \u2192 **{pet_result['new_stage']['name']}**!"
-                ),
-                color=embeds.COLOR_LEVELUP,
-            )
-        else:
-            log.info(f"PET LEVEL UP  | user={user_id} pet={pet_result['species_id']} -> level {pet_result['new_level']} (mid-session)")
-            embed = embeds.base_embed(
-                title="\U0001F43E Pet Level Up!",
-                description=(
-                    f"<@{user_id}>'s **{pet_result['nickname']}** reached "
-                    f"**Level {pet_result['new_level']}**!"
-                ),
-                color=embeds.COLOR_LEVELUP,
-            )
-        try:
-            await channel.send(embed=embed)
-        except discord.HTTPException:
-            pass
+            view = MegaQuestView(user_id, guild_id, sid)
+            if await self._send_pet_message(
+                user_id, guild_id, prompt_embed, view=view, mention_user=True, fallback_channel=fallback_channel
+            ):
+                await self.db.mark_mega_prompt_sent(user_id, guild_id, sid)
+
+    async def _announce_mega_completion(
+        self,
+        user_id: int,
+        guild_id: int,
+        mega_result: dict,
+        fallback_channel: Optional[discord.abc.Messageable] = None,
+    ) -> None:
+        log.info(
+            f"MEGA EVOLVE   | user={user_id} pet={mega_result['species_id']} -> "
+            f"{mega_result['new_stage']['name']}"
+        )
+        self._emit(
+            user_id, guild_id, "pet_evolved",
+            nickname=mega_result["old_stage"]["name"],
+            species_id=mega_result["species_id"],
+            new_level=mega_result["new_stage"]["level"],
+            new_stage=mega_result["new_stage"]["name"],
+        )
+        embed = build_mega_unlocked_embed(
+            f"<@{user_id}>",
+            mega_result["species_id"],
+            mega_result["old_stage"],
+            mega_result["new_stage"],
+        )
+        await self._send_pet_message(
+            user_id, guild_id, embed, mention_user=True, fallback_channel=fallback_channel
+        )
 
     async def _announce_achievements(self, user_id: int, guild_id: int, newly_unlocked: list) -> None:
         log.info(

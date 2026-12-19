@@ -19,33 +19,37 @@ class PetsApiTests(WebCase):
         self.assertEqual(bulb["price"], pet_catalog.pet_cost("bulbasaur"))
         self.assertFalse(s["can_buy"])                      # level gate, same as `.buypet`
 
-    async def test_buy_equip_rename_flow(self) -> None:
+    async def test_buy_equip_and_megaquest_flow(self) -> None:
         st, e = await self.post("/api/pets/buy", {"species": "bulbasaur"})
         self.assertEqual((st, e["code"]), (403, "level_too_low"))
         await self._level(config.PET_UNLOCK_LEVEL)
         st, e = await self.post("/api/pets/buy", {"species": "bulbasaur"})
         self.assertEqual((st, e["code"]), (402, "insufficient_funds"))
-        await self.db.add_coins(UID, GID, 100000)
-        st, b = await self.post("/api/pets/buy", {"species": "Sprout"})   # nickname resolves like the bot
+        await self.db.add_coins(UID, GID, 200000)
+        st, b = await self.post("/api/pets/buy", {"species": "Bulbasaur"})
         self.assertEqual((st, b["species_id"], b["auto_equipped"]), (200, "bulbasaur", True))
         self.assertEqual(b["coins"], (await self.db.get_or_create_currency(UID, GID))["coins"])
-        self.assertGreaterEqual(b["coins"], 100000 - pet_catalog.pet_cost("bulbasaur"))   # + any achievement payout
+        self.assertGreaterEqual(b["coins"], 200000 - pet_catalog.pet_cost("bulbasaur"))
         self.assertEqual((await self.post("/api/pets/buy", {"species": "bulbasaur"}))[1]["code"], "already_owned")
         self.assertEqual((await self.post("/api/pets/buy", {"species": "pumpkaboo"}))[1]["code"], "event_exclusive")
         self.assertEqual((await self.post("/api/pets/buy", {"species": "nope"}))[0], 404)
-        await self.post("/api/pets/buy", {"species": "squirtle"})
-        st, q = await self.post("/api/pets/equip", {"species": "squirtle"})
+        await self.post("/api/pets/buy", {"species": "charmander"})
+        st, q = await self.post("/api/pets/equip", {"species": "charmander"})
         self.assertEqual(st, 200)
         eq = await self.db.get_equipped_pet(UID, GID)
-        self.assertEqual(eq["species_id"], "squirtle")
-        st, n = await self.post("/api/pets/nickname", {"species": "squirtle", "nickname": "  Shelly `x` "})
-        self.assertEqual((st, n["nickname"]), (200, "Shelly 'x'"))
-        self.assertEqual((await self.post("/api/pets/nickname", {"species": "squirtle", "nickname": "x" * 33}))[1]["code"], "too_long")
-        self.assertEqual((await self.post("/api/pets/nickname", {"species": "squirtle", "nickname": "  "}))[1]["code"], "empty")
+        self.assertEqual(eq["species_id"], "charmander")
         self.assertEqual((await self.post("/api/pets/equip", {"species": "mewtwo"}))[0], 404)
+        # Level Charmander to 75 -> remains Charizard until Mega Quest X or Y is completed
+        xp75 = pet_catalog.total_xp_for_level(75)
+        res = await self.db.grant_pet_xp(UID, GID, xp75)
+        self.assertTrue(res["mega_prompt_needed"])
+        self.assertEqual(res["new_stage"]["name"], "Charizard")
+        st, mq = await self.post("/api/pets/megaquest", {"species": "charmander", "choice": "x"})
+        self.assertEqual((st, mq["quest"]["target_form"]), (200, "Mega Charizard X"))
+        await self.db.advance_mega_quest(UID, GID, "study_minutes", 3600)
         st, mine = await self.get("/api/pets")
-        self.assertEqual({p["species_id"] for p in mine["pets"]}, {"bulbasaur", "squirtle"})
-        self.assertEqual(next(p for p in mine["pets"] if p["equipped"])["nickname"], "Shelly 'x'")
+        self.assertEqual({p["species_id"] for p in mine["pets"]}, {"bulbasaur", "charmander"})
+        self.assertEqual(next(p for p in mine["pets"] if p["equipped"])["stage"]["name"], "Mega Charizard X")
 
     async def test_food_buy_feed_sell_and_evolution(self) -> None:
         await self._level(config.PET_UNLOCK_LEVEL)

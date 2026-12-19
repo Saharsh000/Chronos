@@ -742,7 +742,8 @@ async def api_get_pets(request: web.Request) -> web.Response:
     equipped = None
     if equipped_raw:
         sp_id = equipped_raw["species_id"]
-        stage = pet_utils.stage_for_level(sp_id, equipped_raw["level"])
+        mega_form = equipped_raw.get("mega_form")
+        stage = pet_utils.stage_for_level(sp_id, equipped_raw["level"], mega_form=mega_form)
         cur_xp = equipped_raw["xp"]
         next_xp = pet_utils.xp_required_for_level(equipped_raw["level"] + 1)
         prev_xp = pet_utils.xp_required_for_level(equipped_raw["level"])
@@ -752,7 +753,7 @@ async def api_get_pets(request: web.Request) -> web.Response:
 
         equipped = {
             "species_id": sp_id,
-            "nickname": equipped_raw["nickname"],
+            "nickname": stage["name"],
             "level": equipped_raw["level"],
             "xp": cur_xp,
             "next_level_xp": next_xp,
@@ -760,17 +761,17 @@ async def api_get_pets(request: web.Request) -> web.Response:
             "stage_name": stage["name"],
             "badge": stage["badge"],
             "sprite": stage["sprite"],
-            "evolution_info": pet_utils.next_stage(sp_id, equipped_raw["level"]),
+            "evolution_info": pet_utils.next_stage(sp_id, equipped_raw["level"], mega_form=mega_form),
         }
 
     owned_raw = await db.get_owned_pets(user_id, guild_id)
     owned = []
     for p in owned_raw:
         sp_id = p["species_id"]
-        stage = pet_utils.stage_for_level(sp_id, p["level"])
+        stage = pet_utils.stage_for_level(sp_id, p["level"], mega_form=p.get("mega_form"))
         owned.append({
             "species_id": sp_id,
-            "nickname": p["nickname"],
+            "nickname": stage["name"],
             "level": p["level"],
             "equipped": bool(p["equipped"]),
             "stage_name": stage["name"],

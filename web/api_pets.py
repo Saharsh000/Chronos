@@ -32,15 +32,44 @@ def stage_block(s: dict[str, Any]) -> dict[str, Any]:
             "badge_label": pet_catalog.BADGE_LABELS[s["badge"]]}
 
 
-def pet_block(row: dict[str, Any]) -> dict[str, Any]:
+def pet_block(row: dict[str, Any], quest: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     sid = row["species_id"]
     sp = pet_catalog.PETS[sid]
-    stage = pet_catalog.stage_for_level(sid, row["level"])
-    nxt = pet_catalog.next_stage(sid, row["level"])
+    mega_form = row.get("mega_form")
+    stage = pet_catalog.stage_for_level(sid, row["level"], mega_form=mega_form)
+    nxt = pet_catalog.next_stage(sid, row["level"], mega_form=mega_form)
     into, needed, _ = pet_catalog.xp_progress(row["xp"])
-    return {"species_id": sid, "nickname": row["nickname"], "default_name": sp["name"], "archetype": sp["species"],
+    mega_eligible = (
+        row["level"] >= pet_catalog.MEGA_LEVEL
+        and pet_catalog.has_mega(sid)
+        and not mega_form
+    )
+    mega_quest = None
+    if mega_eligible:
+        tx = pet_catalog.mega_target_for_choice(sid, "x")
+        ty = pet_catalog.mega_target_for_choice(sid, "y")
+        mega_quest = {
+            "status": quest["status"] if quest else "pending_choice",
+            "choice": quest.get("choice") if quest else None,
+            "target_form": quest.get("target_form") if quest else None,
+            "quest_type": quest.get("quest_type") if quest else None,
+            "progress": quest.get("progress", 0) if quest else 0,
+            "target": quest.get("target", 0) if quest else 0,
+            "dual": pet_catalog.has_dual_mega(sid),
+            "options": [
+                {
+                    "choice": k,
+                    "label": pet_catalog.MEGA_QUESTS[k]["label"],
+                    "short": pet_catalog.MEGA_QUESTS[k]["short"],
+                    "target_form": (tx["name"] if k == "x" else ty["name"]) if (tx and ty) else None,
+                }
+                for k in ("x", "y")
+            ],
+        }
+    return {"species_id": sid, "nickname": stage["name"], "default_name": sp["name"], "archetype": sp["species"],
             "desc": sp.get("desc", ""), "tier": tier_block(sp["tier"]), "level": row["level"], "xp": row["xp"],
             "xp_into": into, "xp_needed": needed, "equipped": bool(row["equipped"]), "acquired_at": row.get("acquired_at"),
+            "mega_form": mega_form, "mega_quest": mega_quest,
             "stage": stage_block(stage), "next_stage": stage_block(nxt) if nxt else None,
             "stages": [stage_block(s) for s in sp["stages"]]}
 
@@ -54,20 +83,14 @@ def food_block(fid: str, owned: int = 0) -> dict[str, Any]:
 
 
 async def resolve_owned(c: Ctx, text: Any) -> Optional[dict[str, Any]]:
-    """Same matching as the bot: nickname first, then species id / default name / stage name."""
-    owned = await c.db.get_owned_pets(c.uid, c.gid)
-    needle = str(text or "").strip().lower()
+    """Match by species id, real base name, or any evolution stage name."""
+    needle = str(text or "").strip()
     if not needle:
         return None
-    for row in owned:
-        if row["nickname"].lower() == needle:
-            return row
     sid = pet_catalog.resolve_species(needle)
-    if sid:
-        for row in owned:
-            if row["species_id"] == sid:
-                return row
-    return None
+    if not sid:
+        return None
+    return await c.db.get_pet(c.uid, c.gid, sid)
 
 
 def qty_of(b: dict[str, Any]) -> int:
@@ -99,10 +122,11 @@ async def pets(c: Ctx):
             raise fail("I couldn't find that member in this server.", 404, "no_member")
         uid = int(c.q("user"))
     owned = await c.db.get_owned_pets(uid, c.gid)
+    quests = {q["species_id"]: q for q in await c.db.get_user_mega_quests(uid, c.gid)}
     food = await c.db.get_food_inventory(uid, c.gid)
     cur = await c.db.get_or_create_currency(uid, c.gid)
     stats = await c.db.get_or_create_user_stats(uid, c.gid)
-    return {"user": c.person(uid), "me": uid == c.uid, "pets": [pet_block(r) for r in owned],
+    return {"user": c.person(uid), "me": uid == c.uid, "pets": [pet_block(r, quests.get(r["species_id"])) for r in owned],
             "food": [food_block(f, q) for f, q in food.items() if q > 0],
             "coins": cur["coins"], "level": stats["level"], "unlock_level": config.PET_UNLOCK_LEVEL}
 
@@ -175,22 +199,30 @@ async def equip(c: Ctx):
     if row is None:
         raise fail("You don't own a pet with that name. Check your pets.", 404, "not_owned")
     await c.db.equip_pet(c.uid, c.gid, row["species_id"])
-    return {"species_id": row["species_id"], "nickname": row["nickname"]}
+    stage = pet_catalog.stage_for_level(
+        row["species_id"], row["level"], mega_form=row.get("mega_form")
+    )
+    return {"species_id": row["species_id"], "nickname": stage["name"]}
 
 
-@routes.post("/api/pets/nickname")
-async def nickname(c: Ctx):
+@routes.post("/api/pets/megaquest")
+async def megaquest(c: Ctx):
     b = await c.body()
     row = await resolve_owned(c, b.get("species"))
     if row is None:
         raise fail("You don't own a pet with that name. Check your pets.", 404, "not_owned")
-    new = str(b.get("nickname") or "").strip().replace("`", "'")
-    if not new:
-        raise fail("Nicknames can't be empty.", 400, "empty")
-    if len(new) > 32:
-        raise fail("Nicknames must be 32 characters or fewer.", 400, "too_long")
-    await c.db.rename_pet(c.uid, c.gid, row["species_id"], new)
-    return {"species_id": row["species_id"], "old": row["nickname"], "nickname": new}
+    choice = str(b.get("choice") or "").strip().lower()
+    r = await c.db.choose_mega_quest(c.uid, c.gid, row["species_id"], choice)
+    if not r["success"]:
+        reasons = {
+            "invalid_choice": ("Choose quest 'x' or 'y'.", 400),
+            "already_mega": (f"Already Mega Evolved into {r.get('mega_form', 'Mega')}!", 409),
+            "level_too_low": (f"Requires Level {pet_catalog.MEGA_LEVEL}.", 403),
+            "no_mega": ("This Pokémon doesn't have a Mega Evolution.", 400),
+        }
+        msg, status = reasons.get(r["reason"], ("Couldn't start Mega Quest.", 400))
+        raise fail(msg, status, r["reason"])
+    return {"species_id": row["species_id"], "switched": r["switched"], "already_active": r["already_active"], "quest": r["quest"]}
 
 
 # ---------------------------------------------------------------------- #
@@ -228,13 +260,14 @@ async def feed(c: Ctx):
                new_level=r["new_level"], new_stage=r["new_stage"]["name"])
     if r["evolved"]:   # the bot announces evolutions on its own, so Discord hears about this one too
         try:
-            await c.mirror(content=f"<@{c.uid}>'s **{r['nickname']}** evolved: {r['old_stage']['name']} → **{r['new_stage']['name']}**!")
+            await c.mirror(content=f"<@{c.uid}>'s **{r['old_stage']['name']}** evolved into **{r['new_stage']['name']}**!")
         except Exception:
             log.exception("pet evolution mirror failed")
     await c.after()
-    return {"nickname": r["nickname"], "species_id": r["species_id"], "food": {"id": fid, "name": f["name"]}, "qty": r["qty"],
+    return {"nickname": r["new_stage"]["name"], "species_id": r["species_id"], "food": {"id": fid, "name": f["name"]}, "qty": r["qty"],
             "xp_gained": f["xp"] * r["qty"], "leveled_up": r["leveled_up"], "evolved": r["evolved"],
             "old_level": r["old_level"], "new_level": r["new_level"],
+            "mega_prompt_needed": bool(r.get("mega_prompt_needed")),
             "old_stage": stage_block(r["old_stage"]), "new_stage": stage_block(r["new_stage"])}
 
 

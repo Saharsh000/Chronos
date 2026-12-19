@@ -13,6 +13,7 @@ from discord.ext import commands
 import config
 from utils import embeds
 from utils.checks import is_dev
+from utils.mega_ui import build_mega_unlocked_embed
 from utils.subjects import SUBJECT_ALIASES, SUBJECT_HINT, SUBJECT_INFO, normalize_subject_key
 from utils.time_format import format_duration, parse_duration
 from utils.xp import tier_for_level
@@ -309,6 +310,15 @@ class Dev(commands.Cog, name="Dev"):
                 inline=False,
             )
         await ctx.send(embed=embed)
+
+        mega_res = result.get("mega_quest_result")
+        if mega_res and mega_res.get("completed"):
+            await ctx.send(embed=build_mega_unlocked_embed(
+                member.mention,
+                mega_res["species_id"],
+                mega_res["old_stage"],
+                mega_res["new_stage"],
+            ))
 
     @commands.command(name="addxp")
     @is_dev()

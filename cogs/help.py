@@ -180,7 +180,7 @@ def _build_pages(prefix: str) -> list[discord.Embed]:
         f"`{prefix}pets [@user]` \u2014 see owned pets\n"
         f"`{prefix}pet [name]` \u2014 detailed stats for one pet\n"
         f"`{prefix}equip <name>` \u2014 set your active pet\n"
-        f"`{prefix}nickname <pet> <new name>` \u2014 rename a pet (`{prefix}nick`)\n\n"
+        f"`{prefix}megaquest [x|y] [name]` \u2014 Lv. 75 Mega Evolution trial (`{prefix}mega`, `{prefix}mq`)\n\n"
         f"**\U0001F383 Halloween Seasonal Event (10 Days Only!)**\n"
         f"*(Study to carve your personal Jack-o'-Lantern pass, collect drop boxes, & spend candy!)*\n"
         f"`{prefix}pumpkin` \u2014 view Jack-o'-Lantern pass & claim rewards (`{prefix}pass`)\n"

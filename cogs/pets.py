@@ -1,5 +1,5 @@
 """Pet system: `.petshop` / `.buypet` / `.pets` / `.pet` / `.equip` /
-`.nickname`, and pet food: `.foodshop` / `.buyfood` / `.feed` /
+`.megaquest`, and pet food: `.foodshop` / `.buyfood` / `.feed` /
 `.sellfood`.
 
 Pets are a one-time-per-species unlock (like the coin shop's titles -
@@ -24,15 +24,21 @@ from utils import embeds
 from utils import emojis
 from utils import food as food_catalog
 from utils import pets as pet_catalog
+from utils.mega_ui import (
+    MegaQuestButton,
+    MegaQuestView,
+    build_mega_prompt_embed,
+    format_mega_progress,
+)
 from utils.stats_card import render_food_shop_card_sync
-from utils.views import ShopPaginator
+from utils.views import ChronosView, ShopPaginator
 from utils.xp import progress_bar
 
 log = logging.getLogger("pets")
 
-# Items per shop page. Kept under 9 so the header embed plus the item
-# cards stay within Discord's 10-embeds-per-message limit.
+# Items per shop page.
 PETS_PER_PAGE = 6
+OWNED_PETS_PER_PAGE = 10
 FOODS_PER_PAGE = 8
 
 
@@ -49,8 +55,7 @@ def count_food_shop_pages(tier: str) -> int:
 def build_pet_shop_page(
     tier: str, page: int, owned_ids: set[str], prefix: str, coins: int, level: int,
 ) -> list[discord.Embed]:
-    """Header embed + one card per pet for a single shop page. Pure -
-    no database access - so it can be unit-tested directly."""
+    """Single compact embed per pet-shop page (clean & scannable)."""
     info = pet_catalog.TIER_INFO[tier]
     species_ids = pet_catalog.PETS_BY_TIER[tier]
     total_pages = count_pet_shop_pages(tier)
@@ -59,33 +64,27 @@ def build_pet_shop_page(
 
     owned_here = sum(1 for sid in species_ids if sid in owned_ids)
     gate = "" if level >= config.PET_UNLOCK_LEVEL else (
-        f"\n\u26A0\uFE0F You need **Level {config.PET_UNLOCK_LEVEL}** to buy a pet (you're Level {level})."
+        f"\n\u26A0\uFE0F Need **Level {config.PET_UNLOCK_LEVEL}** to buy (you're Level {level})."
     )
-    header = embeds.base_embed(
-        title=f"{info['emoji']} Pet Shop \u2014 {info['label']}",
-        description=(
-            f"\U0001FA99 **{coins:,}** Chronocoins \u00B7 owned **{owned_here}/{len(species_ids)}** in this tier\n"
-            f"Buy with `{prefix}buypet <name>` \u00B7 \u2B50 = already owned{gate}"
-        ),
-        color=info["color"],
-    )
-    embeds.set_footer(header, f"Page {page + 1}/{total_pages}", f"{prefix}buypet <name>")
-
-    cards = [header]
+    lines: list[str] = []
     for species_id in window:
         species = pet_catalog.PETS[species_id]
         price = pet_catalog.pet_cost(species_id)
-        chain = " \u2192 ".join(s["name"] for s in species["stages"])
+        chain = pet_catalog.format_evolution_chain(species_id)
         owned = species_id in owned_ids
         affordable = coins >= price
         mark = " \u2B50" if owned else ("" if affordable else " \U0001F512")
-        cards.append(embeds.card_embed(
-            title=f"{species['name']} \u2014 {price:,} Chronocoins{mark}",
-            description=f"*{species['species']}. {species['desc']}*\n{chain}",
-            color=info["color"] if (owned or affordable) else embeds.COLOR_MUTED,
-            thumbnail=species["stages"][0]["sprite"],
-        ))
-    return cards
+        lines.append(f"**{species['name']}** \u2014 {price:,} \U0001FA99{mark}\n\u21B3 *{chain}*")
+
+    embed = embeds.base_embed(
+        title=f"{info['emoji']} Pet Shop \u2014 {info['label']} ({owned_here}/{len(species_ids)})",
+        description=(
+            f"\U0001FA99 **{coins:,}** Chronocoins{gate}\n\n" + "\n".join(lines)
+        ),
+        color=info["color"],
+    )
+    embeds.set_footer(embed, f"Page {page + 1}/{total_pages}", f"{prefix}buypet <name> \u2022 \u2B50 owned")
+    return [embed]
 
 
 def build_food_shop_page(
@@ -127,13 +126,53 @@ def _pet_embed_color(species_id: str) -> int:
     return pet_catalog.TIER_INFO[pet_catalog.PETS[species_id]["tier"]]["color"]
 
 
-async def _send_embed_grid(ctx: commands.Context, embed_list: list[discord.Embed], chunk_size: int = 10) -> None:
-    """Send a list of embeds as one or more messages, respecting
-    Discord's 10-embeds-per-message limit - used to show a whole shop
-    tier (or a whole pet collection) as a grid of sprite thumbnails
-    instead of one cramped text embed."""
-    for i in range(0, len(embed_list), chunk_size):
-        await ctx.send(embeds=embed_list[i:i + chunk_size])
+def _pet_line(species_id: str, pet_row: dict) -> str:
+    species = pet_catalog.PETS[species_id]
+    tier = pet_catalog.TIER_INFO[species["tier"]]
+    stage = pet_catalog.stage_for_level(
+        species_id, pet_row["level"], mega_form=pet_row.get("mega_form")
+    )
+    star = "\u2B50 " if pet_row["equipped"] else ""
+    quest_ready = (
+        " \u2728"
+        if pet_row["level"] >= pet_catalog.MEGA_LEVEL
+        and pet_catalog.has_mega(species_id)
+        and not pet_row.get("mega_form")
+        else ""
+    )
+    return f"{star}{tier['emoji']} **{stage['name']}** \u2014 Lv. {pet_row['level']}{quest_ready}"
+
+
+class OwnedPetsView(ChronosView):
+    """Compact paginator for `.pets` when a user owns more than 10 pets."""
+
+    def __init__(self, author_id: int, pages: list[discord.Embed]) -> None:
+        super().__init__(author_id)
+        self.pages = pages
+        self.page = 0
+        self._sync()
+
+    def _sync(self) -> None:
+        self.prev_button.disabled = self.page <= 0
+        self.next_button.disabled = self.page >= len(self.pages) - 1
+        self.page_label.label = f"Page {self.page + 1}/{len(self.pages)}"
+
+    async def _turn(self, interaction: discord.Interaction, delta: int) -> None:
+        self.page = max(0, min(len(self.pages) - 1, self.page + delta))
+        self._sync()
+        await interaction.response.edit_message(embed=self.pages[self.page], view=self)
+
+    @discord.ui.button(emoji="\u25C0\uFE0F", style=discord.ButtonStyle.secondary)
+    async def prev_button(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        await self._turn(interaction, -1)
+
+    @discord.ui.button(label="Page 1/1", style=discord.ButtonStyle.secondary, disabled=True)
+    async def page_label(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        pass
+
+    @discord.ui.button(emoji="\u25B6\uFE0F", style=discord.ButtonStyle.secondary)
+    async def next_button(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        await self._turn(interaction, 1)
 
 
 class FoodShopView(discord.ui.View):
@@ -405,6 +444,67 @@ class Pets(commands.Cog, name="Pets"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.db = bot.db
+        self._mega_prompts_dispatched = False
+
+    async def cog_load(self) -> None:
+        self.bot.add_dynamic_items(MegaQuestButton)
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        if self._mega_prompts_dispatched:
+            return
+        self._mega_prompts_dispatched = True
+        await self._dispatch_pending_mega_prompts()
+
+    async def _dispatch_pending_mega_prompts(self) -> None:
+        """Send Mega Quest prompts on startup for any Level 75+ Mega-capable
+        pets that have not yet been prompted (including pre-update Megas
+        reverted by database migration)."""
+        pending = await self.db.get_unprompted_mega_pets()
+        if not pending:
+            return
+        log.info(f"Dispatching {len(pending)} pending Mega Evolution quest prompt(s)...")
+        for row in pending:
+            guild = self.bot.get_guild(row["guild_id"])
+            if guild is None:
+                continue
+            member = guild.get_member(row["user_id"])
+            if member is None:
+                continue
+
+            species_id = row["species_id"]
+            quest = await self.db.ensure_mega_quest(row["user_id"], row["guild_id"], species_id)
+            embed = build_mega_prompt_embed(
+                species_id,
+                row["level"],
+                quest=quest,
+                prefix=config.PREFIX,
+                is_rework=True,
+            )
+            view = MegaQuestView(row["user_id"], row["guild_id"], species_id)
+
+            guild_config = await self.db.get_guild_config(guild.id)
+            channel_id = guild_config.get("checkin_channel_id")
+            channel = self.bot.get_channel(channel_id) if channel_id else None
+
+            sent = False
+            if channel is not None:
+                try:
+                    await channel.send(content=member.mention, embed=embed, view=view)
+                    sent = True
+                except discord.HTTPException:
+                    pass
+            if not sent:
+                try:
+                    await member.send(embed=embed, view=view)
+                    sent = True
+                except discord.HTTPException:
+                    pass
+
+            if sent:
+                await self.db.mark_mega_prompt_sent(row["user_id"], row["guild_id"], species_id)
+                log.info(f"MEGA PROMPT   | sent startup prompt for '{species_id}' to {member} in guild {guild.id}")
+            await asyncio.sleep(0.25)
 
     async def _announce_achievements(self, ctx: commands.Context) -> None:
         newly = await self.db.check_achievements(ctx.author.id, ctx.guild.id)
@@ -412,19 +512,12 @@ class Pets(commands.Cog, name="Pets"):
             await ctx.send(embed=embeds.achievement_unlock_embed(ctx.author, newly))
 
     async def _resolve_owned(self, ctx: commands.Context, text: str) -> Optional[dict]:
-        """Match typed text against the caller's owned pets: current
-        nickname first, then species id/default-name/stage-name."""
-        owned = await self.db.get_owned_pets(ctx.author.id, ctx.guild.id)
-        needle = text.strip().lower()
-        for row in owned:
-            if row["nickname"].lower() == needle:
-                return row
+        """Match typed text against the caller's owned pets by species id
+        or any real stage name (e.g. Charmander, Charizard, Mega Charizard X)."""
         species_id = pet_catalog.resolve_species(text)
-        if species_id:
-            for row in owned:
-                if row["species_id"] == species_id:
-                    return row
-        return None
+        if not species_id:
+            return None
+        return await self.db.get_pet(ctx.author.id, ctx.guild.id, species_id)
 
     # ------------------------------------------------------------------ #
     # .petshop
@@ -505,7 +598,7 @@ class Pets(commands.Cog, name="Pets"):
         )
         embed = embeds.success_embed(
             "Pet unlocked!",
-            f"You got **{species['name']}** the {species['species']} for **{result['price']:,} Chronocoins**.{note}",
+            f"You got **{species['name']}** ({species['species']}) for **{result['price']:,} Chronocoins**.{note}",
         )
         embed.color = _pet_embed_color(species_id)
         embed.set_thumbnail(url=species["stages"][0]["sprite"])
@@ -532,26 +625,40 @@ class Pets(commands.Cog, name="Pets"):
             await ctx.send(embed=embed)
             return
 
-        await ctx.send(embed=embeds.base_embed(
-            title=f"\U0001F43E {target.display_name}'s Pets ({len(owned)})",
-            description=f"{ctx.prefix}pet <name> for details \u2022 {ctx.prefix}equip <name> to switch",
-            color=embeds.COLOR_PETS,
-        ))
-
-        cards = []
-        for row in owned:
-            species = pet_catalog.PETS[row["species_id"]]
-            tier = pet_catalog.TIER_INFO[species["tier"]]
-            stage = pet_catalog.stage_for_level(row["species_id"], row["level"])
-            star = " \u2B50" if row["equipped"] else ""
-            card = embeds.card_embed(
-                title=f"{tier['emoji']} {row['nickname']} \u2014 Lv. {row['level']}{star}",
-                description=f"{stage['name']} ({pet_catalog.BADGE_LABELS[stage['badge']]})",
-                color=tier["color"],
-                thumbnail=stage["sprite"],
+        owned_sorted = sorted(owned, key=lambda r: (not r["equipped"], -r["level"], r["acquired_at"]))
+        chunks = [
+            owned_sorted[i : i + OWNED_PETS_PER_PAGE]
+            for i in range(0, len(owned_sorted), OWNED_PETS_PER_PAGE)
+        ]
+        has_pending_mega = any(
+            r["level"] >= pet_catalog.MEGA_LEVEL
+            and pet_catalog.has_mega(r["species_id"])
+            and not r.get("mega_form")
+            for r in owned_sorted
+        )
+        pages: list[discord.Embed] = []
+        for idx, chunk in enumerate(chunks, start=1):
+            lines = [_pet_line(row["species_id"], row) for row in chunk]
+            page = embeds.base_embed(
+                title=f"\U0001F43E {target.display_name}'s Pets ({len(owned_sorted)})",
+                description="\n".join(lines),
+                color=embeds.COLOR_PETS,
             )
-            cards.append(card)
-        await _send_embed_grid(ctx, cards)
+            page.set_thumbnail(url=target.display_avatar.url)
+            ctx_parts = []
+            if len(chunks) > 1:
+                ctx_parts.append(f"Page {idx}/{len(chunks)}")
+            ctx_parts.append(f"{ctx.prefix}pet <name> \u2022 {ctx.prefix}equip <name>")
+            if has_pending_mega:
+                ctx_parts.append(f"\u2728 {ctx.prefix}megaquest")
+            embeds.set_footer(page, *ctx_parts)
+            pages.append(page)
+
+        if len(pages) == 1:
+            await ctx.send(embed=pages[0])
+        else:
+            view = OwnedPetsView(ctx.author.id, pages)
+            view.message = await ctx.send(embed=pages[0], view=view)
 
     # ------------------------------------------------------------------ #
     # .pet
@@ -574,14 +681,15 @@ class Pets(commands.Cog, name="Pets"):
                 await ctx.send(embed=embeds.error_embed(f"You don't own a pet called `{name}`."))
                 return
 
-        species = pet_catalog.PETS[row["species_id"]]
+        species_id = row["species_id"]
+        species = pet_catalog.PETS[species_id]
         tier = pet_catalog.TIER_INFO[species["tier"]]
-        stage = pet_catalog.stage_for_level(row["species_id"], row["level"])
+        stage = pet_catalog.stage_for_level(species_id, row["level"], mega_form=row.get("mega_form"))
         into, needed, _ = pet_catalog.xp_progress(row["xp"])
         bar = progress_bar(into, needed)
 
         embed = embeds.base_embed(
-            title=f"{tier['emoji']} {row['nickname']}",
+            title=f"{tier['emoji']} {stage['name']}",
             color=tier["color"],
         )
         embed.set_image(url=stage["sprite"])
@@ -591,16 +699,31 @@ class Pets(commands.Cog, name="Pets"):
         embed.add_field(name="Stage", value=f"{stage['name']} ({pet_catalog.BADGE_LABELS[stage['badge']]})", inline=True)
         embed.add_field(name="XP", value=f"{bar}\n{into:,} / {needed:,} XP", inline=False)
 
-        nxt = pet_catalog.next_stage(row["species_id"], row["level"])
-        if nxt:
-            embed.add_field(name="Next Evolution", value=f"{nxt['name']} at Lv. {nxt['level']}", inline=False)
+        if row["level"] >= pet_catalog.MEGA_LEVEL and pet_catalog.has_mega(species_id) and not row.get("mega_form"):
+            quest = await self.db.get_mega_quest(ctx.author.id, ctx.guild.id, species_id)
+            if quest and quest["status"] == "active":
+                next_val = (
+                    f"\u2728 Mega Quest ({quest['target_form']}): **{format_mega_progress(quest)}** "
+                    f"\u2022 `{ctx.prefix}megaquest`"
+                )
+            else:
+                next_val = f"\u2728 Mega Quest ready! Run `{ctx.prefix}megaquest` to choose Path X or Y."
+            embed.add_field(name="Mega Evolution", value=next_val, inline=False)
         else:
-            embed.add_field(name="Next Evolution", value="Fully evolved!", inline=False)
+            nxt = pet_catalog.next_stage(species_id, row["level"], mega_form=row.get("mega_form"))
+            if nxt:
+                if nxt["badge"] == "mega":
+                    next_val = f"Mega Evolution Quest unlocks at Lv. {nxt['level']}"
+                else:
+                    next_val = f"{nxt['name']} at Lv. {nxt['level']}"
+                embed.add_field(name="Next Evolution", value=next_val, inline=False)
+            else:
+                embed.add_field(name="Next Evolution", value="Fully evolved!", inline=False)
 
         if row["equipped"]:
             embeds.set_footer(embed, "\u2B50 Equipped")
         else:
-            embeds.set_footer(embed, f"{ctx.prefix}equip {row['nickname']} to switch")
+            embeds.set_footer(embed, f"{ctx.prefix}equip {stage['name']} to switch")
 
         await ctx.send(embed=embed)
 
@@ -619,34 +742,142 @@ class Pets(commands.Cog, name="Pets"):
             ))
             return
         await self.db.equip_pet(ctx.author.id, ctx.guild.id, row["species_id"])
-        await ctx.send(embed=embeds.success_embed("Pet equipped", f"**{row['nickname']}** is now your active pet."))
+        stage = pet_catalog.stage_for_level(
+            row["species_id"], row["level"], mega_form=row.get("mega_form")
+        )
+        await ctx.send(embed=embeds.success_embed("Pet equipped", f"**{stage['name']}** is now your active pet."))
 
     # ------------------------------------------------------------------ #
-    # .nickname
+    # .megaquest
     # ------------------------------------------------------------------ #
-    @commands.command(name="nickname", aliases=["nick", "renamepet"])
+    @commands.command(name="megaquest", aliases=["mega", "mq"])
     @commands.guild_only()
-    async def nickname_cmd(self, ctx: commands.Context, current: str, *, new_name: str) -> None:
-        """Rename an owned pet: `.nickname <current name> <new nickname>`."""
-        row = await self._resolve_owned(ctx, current)
-        if row is None:
-            await ctx.send(embed=embeds.error_embed(
-                f"You don't own a pet called `{current}`. Check `{ctx.prefix}pets`."
-            ))
+    async def megaquest_cmd(
+        self, ctx: commands.Context, *, args: Optional[str] = None
+    ) -> None:
+        """View or choose a Level 75 Mega Evolution Quest.
+
+        Usage:
+          `.megaquest`             - view active/ready Mega Quests
+          `.megaquest <x|y>`       - choose Path X or Path Y
+          `.megaquest <pet>`       - view/prompt a specific pet
+          `.megaquest <x|y> <pet>` - choose Path X or Y for a specific pet
+        """
+        choice: Optional[str] = None
+        pet_text: Optional[str] = None
+        if args:
+            tokens = args.strip().split()
+            if tokens[0].lower() in ("x", "y"):
+                choice = tokens[0].lower()
+                pet_text = " ".join(tokens[1:]).strip() or None
+            elif len(tokens) > 1 and tokens[-1].lower() in ("x", "y"):
+                choice = tokens[-1].lower()
+                pet_text = " ".join(tokens[:-1]).strip() or None
+            else:
+                pet_text = args.strip()
+
+        target_row: Optional[dict] = None
+        if pet_text:
+            target_row = await self._resolve_owned(ctx, pet_text)
+            if target_row is None:
+                await ctx.send(embed=embeds.error_embed(f"You don't own a pet called `{pet_text}`."))
+                return
+            sid = target_row["species_id"]
+            if not pet_catalog.has_mega(sid):
+                await ctx.send(embed=embeds.error_embed(
+                    f"**{pet_catalog.PETS[sid]['name']}** doesn't have a Mega Evolution."
+                ))
+                return
+            if target_row["level"] < pet_catalog.MEGA_LEVEL:
+                stage = pet_catalog.stage_for_level(sid, target_row["level"])
+                await ctx.send(embed=embeds.error_embed(
+                    f"**{stage['name']}** is Level {target_row['level']} \u2014 Mega Quests unlock at **Level {pet_catalog.MEGA_LEVEL}**."
+                ))
+                return
+            if target_row.get("mega_form"):
+                await ctx.send(embed=embeds.info_embed(
+                    "Already Mega Evolved",
+                    f"Your **{pet_catalog.PETS[sid]['name']}** is already **{target_row['mega_form']}**!",
+                ))
+                return
+        else:
+            eligible = await self.db.get_user_mega_quests(ctx.author.id, ctx.guild.id)
+            if not eligible:
+                await ctx.send(embed=embeds.info_embed(
+                    "No Pending Mega Quests",
+                    f"You don't have any Level {pet_catalog.MEGA_LEVEL}+ pets waiting to Mega Evolve.\n"
+                    f"Level a Mega-capable pet to **Lv. {pet_catalog.MEGA_LEVEL}** to unlock its Mega Quest!",
+                ))
+                return
+            if len(eligible) == 1:
+                target_row = eligible[0]
+            elif choice is not None:
+                equipped_eligible = [r for r in eligible if r["equipped"]]
+                if equipped_eligible:
+                    target_row = equipped_eligible[0]
+                else:
+                    names = ", ".join(
+                        pet_catalog.pre_mega_stage(r["species_id"], r["level"])["name"]
+                        for r in eligible
+                    )
+                    await ctx.send(embed=embeds.error_embed(
+                        f"You have multiple pets ready for a Mega Quest ({names}). "
+                        f"Specify which one: `{ctx.prefix}megaquest {choice} <pet>`."
+                    ))
+                    return
+            else:
+                lines = []
+                for r in eligible:
+                    pre = pet_catalog.pre_mega_stage(r["species_id"], r["level"])["name"]
+                    if r["status"] == "active":
+                        status_txt = f"Active ({r['target_form']}): **{format_mega_progress(r)}**"
+                    else:
+                        status_txt = f"Ready to choose! (`{ctx.prefix}megaquest {pre}`)"
+                    lines.append(f"\u2022 **{pre}** (Lv. {r['level']}) \u2014 {status_txt}")
+                await ctx.send(embed=embeds.info_embed(
+                    "\u2728 Your Mega Quests",
+                    "\n".join(lines),
+                ))
+                return
+
+        species_id = target_row["species_id"]
+        if choice is None:
+            quest = await self.db.ensure_mega_quest(ctx.author.id, ctx.guild.id, species_id)
+            embed = build_mega_prompt_embed(species_id, target_row["level"], quest=quest, prefix=ctx.prefix)
+            view = MegaQuestView(ctx.author.id, ctx.guild.id, species_id)
+            await ctx.send(embed=embed, view=view)
+            await self.db.mark_mega_prompt_sent(ctx.author.id, ctx.guild.id, species_id)
             return
 
-        new_name = new_name.strip().replace("`", "'")
-        if not new_name:
-            await ctx.send(embed=embeds.error_embed("Nicknames can't be empty."))
-            return
-        if len(new_name) > 32:
-            await ctx.send(embed=embeds.error_embed("Nicknames must be 32 characters or fewer."))
+        result = await self.db.choose_mega_quest(ctx.author.id, ctx.guild.id, species_id, choice)
+        if not result["success"]:
+            await ctx.send(embed=embeds.error_embed("Couldn't start that Mega Quest."))
             return
 
-        await self.db.rename_pet(ctx.author.id, ctx.guild.id, row["species_id"], new_name)
-        await ctx.send(embed=embeds.success_embed(
-            "Pet renamed", f"**{row['nickname']}** is now called **{new_name}**."
-        ))
+        quest = result["quest"]
+        qdef = pet_catalog.MEGA_QUESTS[choice]
+        target_stage = pet_catalog.mega_target_for_choice(species_id, choice)
+        pre_stage = pet_catalog.pre_mega_stage(species_id, target_row["level"])
+        if result.get("already_active"):
+            embed = embeds.info_embed(
+                "Mega Quest In Progress",
+                (
+                    f"**{pre_stage['name']}** is already on **{qdef['label']}** for **{quest['target_form']}**.\n"
+                    f"Progress: **{format_mega_progress(quest)}**"
+                ),
+            )
+        else:
+            switch_note = " (switched paths; progress reset to 0)" if result.get("switched") else ""
+            embed = embeds.success_embed(
+                f"Mega Quest Started{switch_note}!",
+                (
+                    f"**{pre_stage['name']}** will Mega Evolve into **{quest['target_form']}** once you complete:\n"
+                    f"\u2022 **{qdef['label']}:** {qdef['description']}"
+                ),
+            )
+        if target_stage is not None:
+            embed.set_thumbnail(url=target_stage["sprite"])
+        await ctx.send(embed=embed)
 
     # ------------------------------------------------------------------ #
     # .foodshop
@@ -803,7 +1034,7 @@ class Pets(commands.Cog, name="Pets"):
 
         embed = embeds.base_embed(
             title="\U0001F37D\uFE0F Fed!",
-            description=f"**{result['nickname']}** ate **{f['name']}**{qty_text} and gained **{total_xp:,} XP**!",
+            description=f"**{result['old_stage']['name']}** ate **{f['name']}**{qty_text} and gained **{total_xp:,} XP**!",
             color=embeds.COLOR_SUCCESS,
         )
         if result["evolved"]:
@@ -824,6 +1055,16 @@ class Pets(commands.Cog, name="Pets"):
             f"to '{result['species_id']}' in guild {ctx.guild.id}"
         )
         await ctx.send(embed=embed)
+
+        if result.get("mega_prompt_needed"):
+            sid = result["species_id"]
+            quest = await self.db.get_mega_quest(ctx.author.id, ctx.guild.id, sid)
+            prompt_embed = build_mega_prompt_embed(
+                sid, result["new_level"], quest=quest, prefix=ctx.prefix
+            )
+            view = MegaQuestView(ctx.author.id, ctx.guild.id, sid)
+            await ctx.send(content=ctx.author.mention, embed=prompt_embed, view=view)
+            await self.db.mark_mega_prompt_sent(ctx.author.id, ctx.guild.id, sid)
 
     # ------------------------------------------------------------------ #
     # .sellfood
@@ -880,7 +1121,7 @@ class Pets(commands.Cog, name="Pets"):
     @pets_cmd.error
     @pet_cmd.error
     @equip_cmd.error
-    @nickname_cmd.error
+    @megaquest_cmd.error
     @foodshop_cmd.error
     @buyfood_cmd.error
     @feed_cmd.error
@@ -889,7 +1130,7 @@ class Pets(commands.Cog, name="Pets"):
         usage = {
             "buypet": f"`{ctx.prefix}buypet <pet name>`",
             "equip": f"`{ctx.prefix}equip <pet name>`",
-            "nickname": f"`{ctx.prefix}nickname <current name> <new nickname>` (quote multi-word current names)",
+            "megaquest": f"`{ctx.prefix}megaquest [x|y] [pet name]`",
             "buyfood": f"`{ctx.prefix}buyfood <food name> [quantity]`",
             "feed": f"`{ctx.prefix}feed <food name> [quantity]`",
             "sellfood": f"`{ctx.prefix}sellfood <food name> [quantity]`",
