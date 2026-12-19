@@ -759,6 +759,17 @@ class Database:
         if renamed or seeded:
             await self.conn.commit()
             log.info(f"Pet migration: normalized {renamed} name(s), seeded {seeded} pending Mega quest(s).")
+        await self.conn.execute(
+            "UPDATE pet_mega_quests SET quest_type = 'trivia_correct', target = ?, progress = 0, updated_at = ? "
+            "WHERE status = 'active' AND quest_type = 'milestones'",
+            (pet_catalog.MEGA_QUESTS["y"]["target"], now),
+        )
+        await self.conn.execute(
+            "UPDATE pet_mega_quests SET quest_type = 'deep_focus', target = ?, progress = 0, updated_at = ? "
+            "WHERE status = 'active' AND quest_type = 'study_minutes'",
+            (pet_catalog.MEGA_QUESTS["x"]["target"], now),
+        )
+        await self.conn.commit()
 
     async def close(self) -> None:
         if self._conn:
@@ -1148,9 +1159,11 @@ class Database:
         # Feeds whichever pet is currently `.equip`ped, if any - a no-op
         # (returns None) if the user has no pet equipped in this guild.
         pet_result = await self.grant_pet_xp(session["user_id"], session["guild_id"], delta_pet_xp)
-        mega_quest_result = await self.advance_mega_quest(
-            session["user_id"], session["guild_id"], "study_minutes", delta_seconds, now=now
-        )
+        mega_quest_result = None
+        if session.get("subject"):
+            mega_quest_result = await self.advance_mega_quest(
+                session["user_id"], session["guild_id"], "deep_focus", delta_seconds, now=now
+            )
 
         # The Lab: Element drops for Organic Chemistry (OC) mode sessions
         element_drops: dict[str, int] = {}
@@ -1254,6 +1267,11 @@ class Database:
 
         stats = await self.get_or_create_user_stats(session["user_id"], session["guild_id"])
 
+        # Ending a session before completing a Path X unbroken-run quest resets its streak to 0.
+        mega_quest_reset = await self.reset_incomplete_deep_focus(
+            session["user_id"], session["guild_id"], now=end_time
+        )
+
         return {
             "user_id": session["user_id"],
             "guild_id": session["guild_id"],
@@ -1271,6 +1289,7 @@ class Database:
             "reason": reason,
             "streak_broken_from": streak_res.streak_broken_from if streak_res else 0,
             "final_credit": final_credit,
+            "mega_quest_reset": mega_quest_reset,
         }
 
     # ------------------------------------------------------------------ #
@@ -1304,9 +1323,11 @@ class Database:
         )
         await self.conn.commit()
 
-        mega_quest_result = await self.advance_mega_quest(
-            user_id, guild_id, "study_minutes", seconds, now=now
-        )
+        mega_quest_result = None
+        if subject and seconds >= pet_catalog.MEGA_QUESTS["x"]["target"]:
+            mega_quest_result = await self.advance_mega_quest(
+                user_id, guild_id, "deep_focus", seconds, now=now
+            )
 
         return {
             "seconds": seconds,
@@ -2082,6 +2103,38 @@ class Database:
             "old_stage": old_stage,
         }
 
+    async def reset_incomplete_deep_focus(
+        self, user_id: int, guild_id: int, now: Optional[int] = None
+    ) -> Optional[dict[str, Any]]:
+        """Reset any active `deep_focus` Mega Quest whose progress > 0 when a
+        session ends before reaching the 2-hour uninterrupted target."""
+        cur = await self.conn.execute(
+            """
+            SELECT species_id, target_form, progress, target
+            FROM pet_mega_quests
+            WHERE user_id = ? AND guild_id = ? AND status = 'active'
+              AND quest_type = 'deep_focus' AND progress > 0
+            LIMIT 1
+            """,
+            (user_id, guild_id),
+        )
+        row = await cur.fetchone()
+        if not row:
+            return None
+        info = dict(row)
+        now = now if now is not None else int(time.time())
+        await self.conn.execute(
+            """
+            UPDATE pet_mega_quests
+            SET progress = 0, updated_at = ?
+            WHERE user_id = ? AND guild_id = ? AND status = 'active'
+              AND quest_type = 'deep_focus' AND progress > 0
+            """,
+            (now, user_id, guild_id),
+        )
+        await self.conn.commit()
+        return info
+
     async def get_food_inventory(self, user_id: int, guild_id: int) -> dict[str, int]:
         inventory = await self.get_inventory(user_id, guild_id)
         return {item_id: qty for item_id, qty in inventory.items() if item_id in food_catalog.FOODS}
@@ -2367,7 +2420,7 @@ class Database:
     async def log_milestone(
         self, user_id: int, guild_id: int, type_: str, label: str,
         subject: Optional[str] = None, chapter: Optional[str] = None, now: Optional[int] = None,
-    ) -> Optional[dict[str, Any]]:
+    ) -> None:
         now = now if now is not None else int(time.time())
         await self.conn.execute(
             "INSERT INTO user_milestones (user_id, guild_id, type, subject, chapter, label, logged_at) "
@@ -2375,7 +2428,6 @@ class Database:
             (user_id, guild_id, type_, subject, chapter, label, now),
         )
         await self.conn.commit()
-        return await self.advance_mega_quest(user_id, guild_id, "milestones", 1, now=now)
 
     async def get_milestone_counts(self, user_id: int, guild_id: int) -> dict[str, Any]:
         """{'chapters_completed', 'subtopics_completed', 'books_completed',
@@ -3264,6 +3316,13 @@ class Database:
             await self._add_coins_raw(user_id, guild_id, coins_won)
 
         await self.conn.commit()
+
+        mega_quest_result = None
+        if correct:
+            mega_quest_result = await self.advance_mega_quest(
+                user_id, guild_id, "trivia_correct", 1, now=now
+            )
+
         return {
             "questions_attempted": new_attempted,
             "questions_correct": new_correct,
@@ -3272,6 +3331,7 @@ class Database:
             "current_streak": new_streak,
             "best_streak": new_best_streak,
             "coins_won": coins_won,
+            "mega_quest_result": mega_quest_result,
         }
 
     async def get_trivia_leaderboard(self, guild_id: int, limit: int = 10) -> list[dict[str, Any]]:

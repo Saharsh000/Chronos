@@ -49,6 +49,7 @@ from services.cja import (
 )
 from utils import embeds
 from utils import emojis
+from utils.mega_ui import build_mega_unlocked_embed, format_mega_progress
 from utils.time_format import format_duration
 from utils.stats_card import render_leaderboard_card_sync
 
@@ -751,6 +752,29 @@ class TriviaQuestionView(discord.ui.View):
             )
 
         await interaction.followup.send(embed=result_embed, ephemeral=True)
+
+        mega_res = stats.get("mega_quest_result")
+        if mega_res:
+            if mega_res.get("completed"):
+                log.info(
+                    f"MEGA EVOLVE   | user={user.id} pet={mega_res['species_id']} -> "
+                    f"{mega_res['new_stage']['name']} (via trivia)"
+                )
+                await self.ctx.send(embed=build_mega_unlocked_embed(
+                    user.mention,
+                    mega_res["species_id"],
+                    mega_res["old_stage"],
+                    mega_res["new_stage"],
+                ))
+            else:
+                await interaction.followup.send(
+                    embed=embeds.info_embed(
+                        "\U0001F3AF Mega Quest Progress",
+                        f"**{mega_res['old_stage']['name']}** \u2192 **{mega_res['target_form']}**: "
+                        f"**{format_mega_progress(mega_res)}**",
+                    ),
+                    ephemeral=True,
+                )
 
         # If author answered or 3 users answered, end early
         if user.id == self.author_id or len(self.answered_users) >= 3:

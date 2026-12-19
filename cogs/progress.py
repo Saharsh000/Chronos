@@ -17,7 +17,6 @@ from discord.ext import commands
 
 from utils import economy, embeds, emojis
 from utils import syllabus as syllabus_data
-from utils.mega_ui import build_mega_unlocked_embed, format_mega_progress
 from utils.subjects import SUBJECT_ALIASES, SUBJECT_HINT, SUBJECT_INFO, normalize_subject_key
 
 log = logging.getLogger("progress")
@@ -334,15 +333,12 @@ class Progress(commands.Cog, name="Progress"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.db = bot.db
-        self._last_mega_results: dict[tuple[int, int], dict[str, Any]] = {}
 
     async def log_and_reward_direct(
         self, user_id: int, guild_id: int, type_: str, label: str,
         subject: Optional[str] = None, chapter: Optional[str] = None,
     ) -> tuple[int, int]:
-        mega_result = await self.db.log_milestone(user_id, guild_id, type_, label, subject, chapter=chapter)
-        if mega_result:
-            self._last_mega_results[(user_id, guild_id)] = mega_result
+        await self.db.log_milestone(user_id, guild_id, type_, label, subject, chapter=chapter)
         reward = economy.MILESTONE_REWARDS.get(type_, {"coins": 20, "xp": 25})
         await self.db.add_coins(user_id, guild_id, reward["coins"])
         await self.db.grant_xp(user_id, guild_id, reward["xp"])
@@ -352,30 +348,6 @@ class Progress(commands.Cog, name="Progress"):
         )
         return reward["coins"], reward["xp"]
 
-    async def _send_mega_followup(
-        self, target: discord.abc.Messageable, user_mention: str, user_id: int, guild_id: int
-    ) -> None:
-        mega_result = self._last_mega_results.pop((user_id, guild_id), None)
-        if not mega_result:
-            return
-        if mega_result.get("completed"):
-            log.info(
-                f"MEGA EVOLVE   | user={user_id} pet={mega_result['species_id']} -> "
-                f"{mega_result['new_stage']['name']}"
-            )
-            await target.send(embed=build_mega_unlocked_embed(
-                user_mention,
-                mega_result["species_id"],
-                mega_result["old_stage"],
-                mega_result["new_stage"],
-            ))
-        else:
-            await target.send(embed=embeds.info_embed(
-                "\U0001F3AF Mega Quest Progress",
-                f"**{mega_result['old_stage']['name']}** \u2192 **{mega_result['target_form']}**: "
-                f"**{format_mega_progress(mega_result)}**",
-            ))
-
     async def _log_and_reward(
         self, ctx: commands.Context, type_: str, label: str, subject: Optional[str],
         chapter: Optional[str] = None,
@@ -383,7 +355,6 @@ class Progress(commands.Cog, name="Progress"):
         return await self.log_and_reward_direct(ctx.author.id, ctx.guild.id, type_, label, subject, chapter)
 
     async def _announce_achievements(self, ctx: commands.Context) -> None:
-        await self._send_mega_followup(ctx.channel, ctx.author.mention, ctx.author.id, ctx.guild.id)
         newly = await self.db.check_achievements(ctx.author.id, ctx.guild.id)
         if newly:
             await ctx.send(embed=embeds.achievement_unlock_embed(ctx.author, newly))

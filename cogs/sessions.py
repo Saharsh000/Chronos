@@ -303,6 +303,16 @@ class Sessions(commands.Cog, name="Sessions"):
                     ctx.author.id, ctx.guild.id, mega_res, fallback_channel=ctx.channel
                 )
 
+        if result.get("mega_quest_reset"):
+            rst = result["mega_quest_reset"]
+            await ctx.send(embed=embeds.warning_embed(
+                "\U0001F525 Mega Trial Reset",
+                (
+                    f"Session ended at **{rst['progress'] // 60}m / {rst['target'] // 60}m**, so your "
+                    f"**{rst['target_form']}** unbroken-session progress reset to `0m`."
+                ),
+            ))
+
         if result.get("streak_broken_from", 0) > 0:
             broken_from = result["streak_broken_from"]
             penalty = min(
@@ -718,6 +728,16 @@ class Sessions(commands.Cog, name="Sessions"):
             embed.add_field(
                 name="\U0001F389 Level Up!",
                 value=f"Level {result['old_level']} \u2192 **Level {result['new_level']}**",
+                inline=False,
+            )
+        if result.get("mega_quest_reset"):
+            rst = result["mega_quest_reset"]
+            embed.add_field(
+                name="\U0001F525 Mega Trial Reset",
+                value=(
+                    f"Unbroken-session progress for **{rst['target_form']}** reset from "
+                    f"**{rst['progress'] // 60}m** back to `0m`."
+                ),
                 inline=False,
             )
 

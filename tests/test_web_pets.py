@@ -46,10 +46,21 @@ class PetsApiTests(WebCase):
         self.assertEqual(res["new_stage"]["name"], "Charizard")
         st, mq = await self.post("/api/pets/megaquest", {"species": "charmander", "choice": "x"})
         self.assertEqual((st, mq["quest"]["target_form"]), (200, "Mega Charizard X"))
-        await self.db.advance_mega_quest(UID, GID, "study_minutes", 3600)
+        await self.db.advance_mega_quest(UID, GID, "deep_focus", 7200)
         st, mine = await self.get("/api/pets")
         self.assertEqual({p["species_id"] for p in mine["pets"]}, {"bulbasaur", "charmander"})
         self.assertEqual(next(p for p in mine["pets"] if p["equipped"])["stage"]["name"], "Mega Charizard X")
+        # Path Y on Bulbasaur -> 10 correct JEE Trivia questions unlocks Mega Venusaur
+        await self.post("/api/pets/equip", {"species": "bulbasaur"})
+        await self.db.grant_pet_xp(UID, GID, xp75)
+        st, mq2 = await self.post("/api/pets/megaquest", {"species": "bulbasaur", "choice": "y"})
+        self.assertEqual((st, mq2["quest"]["quest_type"]), (200, "trivia_correct"))
+        for _ in range(9):
+            tr = await self.db.record_trivia_attempt(UID, GID, correct=True, marks=4, coins_won=50)
+            self.assertFalse(tr["mega_quest_result"]["completed"])
+        tr_done = await self.db.record_trivia_attempt(UID, GID, correct=True, marks=4, coins_won=50)
+        self.assertTrue(tr_done["mega_quest_result"]["completed"])
+        self.assertEqual(tr_done["mega_quest_result"]["new_stage"]["name"], "Mega Venusaur")
 
     async def test_food_buy_feed_sell_and_evolution(self) -> None:
         await self._level(config.PET_UNLOCK_LEVEL)

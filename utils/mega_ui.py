@@ -16,9 +16,13 @@ def format_mega_progress(quest: dict[str, Any]) -> str:
     qtype = quest.get("quest_type")
     prog = quest.get("progress", 0)
     target = quest.get("target", 0)
+    if qtype == "deep_focus":
+        return f"{prog // 60}m / {target // 60}m unbroken subject run"
     if qtype == "study_minutes":
         return f"{prog // 60}m / {target // 60}m studied"
-    return f"{prog} / {target} milestones"
+    if qtype == "trivia_correct":
+        return f"{prog} / {target} trivia solved"
+    return f"{prog} / {target}"
 
 
 def build_mega_prompt_embed(

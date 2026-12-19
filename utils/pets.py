@@ -57,19 +57,22 @@ BADGE_LABELS = {"base": "Base", "mid": "Stage 2", "final": "Final", "mega": "Meg
 MEGA_QUESTS: dict[str, dict[str, Any]] = {
     "x": {
         "choice": "x",
-        "quest_type": "study_minutes",
-        "target": 60 * 60,  # 60 minutes (stored in seconds)
-        "label": "Trial of Focus",
-        "short": "Study 60m",
-        "description": "Study for **60 minutes** in `.start` sessions",
+        "quest_type": "deep_focus",
+        "target": 120 * 60,  # 2 hours (120m) in one uninterrupted subject session
+        "label": "Trial of Endurance",
+        "short": "2h Unbroken",
+        "description": (
+            "Complete **2 hours (120m)** in a **single uninterrupted subject session** "
+            "(`.start phy`/`chem`/`math`) \u2014 stopping early or AFK-timing out resets progress"
+        ),
     },
     "y": {
         "choice": "y",
-        "quest_type": "milestones",
-        "target": 2,
+        "quest_type": "trivia_correct",
+        "target": 10,
         "label": "Trial of Mastery",
-        "short": "2 Milestones",
-        "description": "Log **2 study milestones** (`.chapterdone`, `.subtopicdone`, `.pyq`, `.bookdone`, or `.revision`)",
+        "short": "10 Trivia",
+        "description": "Answer **10 JEE Trivia questions correctly** (`.trivia`)",
     },
 }
 

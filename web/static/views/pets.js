@@ -80,7 +80,7 @@ export default async function pets(root, ctx) {
   // ---------------------------------------------------------------- views
   function megaPanel(p) {
     const mq = p.mega_quest; if (!mq) return null;
-    const fmt = (q) => q.quest_type === 'study_minutes' ? `${Math.floor(q.progress / 60)}m / ${Math.floor(q.target / 60)}m studied` : `${q.progress} / ${q.target} milestones`;
+    const fmt = (q) => q.quest_type === 'deep_focus' ? `${Math.floor(q.progress / 60)}m / ${Math.floor(q.target / 60)}m unbroken` : (q.quest_type === 'study_minutes' ? `${Math.floor(q.progress / 60)}m / ${Math.floor(q.target / 60)}m studied` : (q.quest_type === 'trivia_correct' ? `${q.progress} / ${q.target} trivia solved` : `${q.progress} / ${q.target}`));
     return h('div', { class: 'panel stack', style: { width: '100%' } },
       h('b', mq.status === 'active' ? `Mega Quest: ${mq.target_form} (${fmt(mq)})` : 'Mega Evolution Quest (Choose X or Y)'),
       mq.status === 'active' ? bar(mq.progress / Math.max(1, mq.target), { color: p.tier.color }) : null,

@@ -378,6 +378,14 @@ async def answer(c: Ctx):
     conclude(c, s)
     if xp_res.get("leveled_up"):
         c.emit("level_up", old_level=xp_res["old_level"], new_level=xp_res["new_level"])
+    mega_res = st.get("mega_quest_result")
+    if mega_res and mega_res.get("completed"):
+        c.emit("pet_evolved", nickname=mega_res["old_stage"]["name"], species_id=mega_res["species_id"],
+               new_level=mega_res["new_stage"]["level"], new_stage=mega_res["new_stage"]["name"])
+        try:
+            await c.mirror(content=f"<@{c.uid}>'s **{mega_res['old_stage']['name']}** completed its Mega Trial and Mega Evolved into **{mega_res['new_stage']['name']}**!")
+        except Exception:
+            log.exception("mega evolution mirror failed")
     tier = tier_block(st["total_marks"])
     log.info("TRIVIA ANSWER | User %s %s %+d marks (+%d coins, +%d xp) in guild %s via web", c.uid, "correct" if correct else "wrong", marks, coins, xp, c.gid)
     newly = await c.after()
