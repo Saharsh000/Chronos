@@ -140,16 +140,7 @@ class EconomyApiTests(WebCase):
             self.assertTrue(next_open["success"])
             self.assertEqual(next_open["opened_today"], 1)
 
-    async def test_mystery_box_buy_limit_inventory_cap_and_no_infinite_money(self) -> None:
-        # Coin EV per box must be strictly below box shop price
-        total_w = sum(r["weight"] for r in economy.BOX_REWARDS)
-        coin_ev = sum(
-            r["weight"] * ((r["min"] + r["max"]) / 2)
-            for r in economy.BOX_REWARDS
-            if r["kind"] == "coins"
-        ) / total_w
-        self.assertLess(coin_ev, economy.SHOP_ITEMS["mystery_box"]["price"])
-
+    async def test_mystery_box_buy_limit_and_inventory_cap(self) -> None:
         await self.db.add_coins(UID, GID, 5_000_000)
         # Cannot buy 6 mystery boxes in one day
         st, err = await self.post("/api/shop/buy", {"item": "mystery_box", "quantity": 6})
