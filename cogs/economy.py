@@ -631,6 +631,16 @@ class Economy(commands.Cog, name="Economy"):
                 "not_found": "That item doesn't exist.",
                 "title_quantity": "You can only buy 1 of a title at a time - it's a one-time unlock.",
                 "event_item": f"That's a Halloween event item - get it from `{ctx.prefix}candyshop` or `{ctx.prefix}pumpkin` rewards.",
+                "invalid_quantity": "Quantity must be at least 1.",
+                "max_buy_limit": f"You can buy at most **{result.get('limit', economy.MAX_SHOP_BUY_QUANTITY)}** of an item in one purchase.",
+                "daily_buy_limit": (
+                    f"Daily Mystery Box purchase limit reached (**{result.get('bought_today', 5)}/{result.get('limit', 5)}** bought today). "
+                    f"Remaining today: **{result.get('remaining', 0)}**."
+                ),
+                "inventory_full": (
+                    f"You can hold at most **{result.get('max_owned', economy.MYSTERY_BOX_MAX_INVENTORY)}** Mystery Boxes in your bag at once "
+                    f"(currently holding **{result.get('owned', 0)}**)."
+                ),
             }
             await ctx.send(embed=embeds.error_embed(reasons.get(result["reason"], "Purchase failed.")))
             return
@@ -864,7 +874,7 @@ class Economy(commands.Cog, name="Economy"):
 
         clean_q = tier_query.strip().lower()
         if clean_q in ("mystery", "mystery_box", "mysterybox", "gift"):
-            await self._open_mystery_box(ctx)
+            await self._open_mystery_box(ctx, qty)
             return
 
         box_id = halloween_catalog.resolve_box_id(tier_query)
@@ -946,31 +956,77 @@ class Economy(commands.Cog, name="Economy"):
         else:
             await ctx_or_interaction.send(embed=embed)
 
-    async def _open_mystery_box(self, ctx: commands.Context) -> None:
-        """Backwards-compatible Mystery Box opener."""
-        result = await self.db.open_mystery_box(ctx.author.id, ctx.guild.id)
-        if not result["success"]:
-            await ctx.send(embed=embeds.error_embed(
-                f"You don't have a Mystery Box. Buy one with `{ctx.prefix}buy mystery box`."
-            ))
+    async def _open_mystery_box(self, ctx: commands.Context, qty: int = 1) -> None:
+        """Open 1..5 owned Mystery Boxes within the daily limit."""
+        capped_qty = min(qty, economy.MYSTERY_BOX_DAILY_OPEN_LIMIT)
+        results: list[dict[str, Any]] = []
+        stop_reason: Optional[str] = None
+        last_err: dict[str, Any] = {}
+
+        for _ in range(capped_qty):
+            res = await self.db.open_mystery_box(ctx.author.id, ctx.guild.id)
+            if not res["success"]:
+                stop_reason = res.get("reason")
+                last_err = res
+                break
+            results.append(res)
+
+        if not results:
+            if stop_reason == "daily_open_limit":
+                opened = last_err.get("opened_today", economy.MYSTERY_BOX_DAILY_OPEN_LIMIT)
+                limit = last_err.get("limit", economy.MYSTERY_BOX_DAILY_OPEN_LIMIT)
+                await ctx.send(embed=embeds.error_embed(
+                    f"Daily Mystery Box limit reached (**{opened}/{limit}** opened today). Come back tomorrow!"
+                ))
+            else:
+                await ctx.send(embed=embeds.error_embed(
+                    f"You don't have a Mystery Box. Buy one with `{ctx.prefix}buy mystery box`."
+                ))
             return
 
-        reward = result["reward"]
-        if reward["kind"] == "coins":
-            desc = f"🪙 You got **{reward['amount']:,} Chronocoins**!"
-        elif reward["kind"] == "xp":
-            desc = f"✨ You got **{reward['amount']:,} XP**!"
-        else:
-            item = economy.SHOP_ITEMS.get(reward["item_id"], {})
-            desc = f"{item.get('emoji', '')} You got a **{item.get('name', reward['item_id'])}**!"
+        lines: list[str] = []
+        level_up_range: Optional[tuple[int, int]] = None
+        for res in results:
+            reward = res["reward"]
+            if reward["kind"] == "coins":
+                lines.append(f"🪙 **{reward['amount']:,} Chronocoins**")
+            elif reward["kind"] == "xp":
+                if reward.get("duplicate_of"):
+                    lines.append(f"✨ **{reward['amount']:,} XP** (duplicate title bonus)")
+                else:
+                    lines.append(f"✨ **{reward['amount']:,} XP**")
+            else:
+                item = economy.SHOP_ITEMS.get(reward["item_id"], {})
+                lines.append(f"{item.get('emoji', '')} **{item.get('name', reward['item_id'])}**")
+            if res.get("leveled_up"):
+                if level_up_range is None:
+                    level_up_range = (res["old_level"], res["new_level"])
+                else:
+                    level_up_range = (level_up_range[0], res["new_level"])
 
-        embed = embeds.base_embed(title="🎁 Mystery Box Opened!", description=desc, color=embeds.COLOR_LEVELUP)
-        if result.get("leveled_up"):
+        if len(results) == 1 and not stop_reason:
+            desc = f"You got {lines[0]}!"
+            title = "🎁 Mystery Box Opened!"
+        else:
+            title = f"🎁 Opened {len(results)} Mystery Box{'es' if len(results) != 1 else ''}!"
+            desc = "\n".join(f"• {line}" for line in lines)
+            if stop_reason == "daily_open_limit":
+                desc += f"\n\n*Stopped early — daily limit reached ({economy.MYSTERY_BOX_DAILY_OPEN_LIMIT}/{economy.MYSTERY_BOX_DAILY_OPEN_LIMIT}).*"
+            elif stop_reason == "not_owned" and qty > len(results):
+                desc += "\n\n*Stopped early — out of Mystery Boxes in your bag.*"
+
+        last_ok = results[-1]
+        embed = embeds.base_embed(title=title, description=desc, color=embeds.COLOR_LEVELUP)
+        if level_up_range is not None:
             embed.add_field(
                 name="🎉 Level Up!",
-                value=f"Level {result['old_level']} → **Level {result['new_level']}**",
+                value=f"Level {level_up_range[0]} → **Level {level_up_range[1]}**",
                 inline=False,
             )
+        embeds.set_footer(
+            embed,
+            f"Today: {last_ok['opened_today']}/{last_ok['daily_limit']} opened ({last_ok['remaining_today']} left today)",
+        )
         await ctx.send(embed=embed)
 
     @commands.command(name="settitle")

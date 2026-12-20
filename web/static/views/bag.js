@@ -8,9 +8,10 @@ function openingBody(o) {
   if (o.kind === 'mystery') {
     const r = o.reward;
     const line = r.kind === 'coins' ? lootLine('chronocoin', `+${num(r.amount)} coins`)
-      : r.kind === 'xp' ? lootLine('chronos_xp', `+${num(r.amount)} XP`)
+      : r.kind === 'xp' ? lootLine('chronos_xp', `+${num(r.amount)} XP${r.duplicate_of ? ' (duplicate title bonus)' : ''}`)
       : lootLine(r.item_id?.includes('xp') ? 'xp_boost' : r.item_id?.includes('coin') ? 'coin_boost' : 'streak_freeze', `${r.qty} × ${r.name}`);
-    return h('div', { class: 'loot' }, line, o.leveled_up ? lootLine('rank_crown', `Level up: ${o.old_level} to ${o.new_level}`) : null);
+    const quota = o.daily_limit ? h('div', { class: 'faint' }, `Mystery Boxes today: ${o.opened_today}/${o.daily_limit} (${o.remaining_today} left)`) : null;
+    return h('div', { class: 'loot' }, line, o.leveled_up ? lootLine('rank_crown', `Level up: ${o.old_level} to ${o.new_level}`) : null, quota);
   }
   return h('div', { class: 'loot' },
     h('div', { class: 'faint' }, `${o.box.name} × ${o.quantity}`),
@@ -62,10 +63,19 @@ export default async function bag(root, ctx) {
     if (d.me && it.usable) actions.push(h('button', { class: 'btn primary', onClick: (e) => useBoost(it, e.currentTarget) }, 'Use boost'));
     if (d.me && it.openable) actions.push(h('button', { class: 'btn primary', onClick: (e) => openBox({ box: it.tier || it.id, qty: 1 }, e.currentTarget) }, 'Open one'),
       it.qty > 1 ? h('button', { class: 'btn', onClick: (e) => openBox({ box: it.tier || it.id, qty: it.qty }, e.currentTarget) }, `Open all ${it.qty}`) : null);
-    if (d.me && it.id === 'mystery_box') actions.push(h('button', { class: 'btn primary', onClick: (e) => openBox({ box: 'mystery', qty: 1 }, e.currentTarget) }, 'Open Mystery Box'));
+    const mbStatus = d.mystery_box_status;
+    if (d.me && it.id === 'mystery_box') {
+      const noOpensLeft = mbStatus && mbStatus.opens_remaining <= 0;
+      actions.push(h('button', {
+        class: 'btn primary',
+        disabled: Boolean(noOpensLeft),
+        onClick: (e) => openBox({ box: 'mystery', qty: 1 }, e.currentTarget),
+      }, noOpensLeft ? `Daily limit (${mbStatus.opened_today}/${mbStatus.open_limit})` : 'Open Mystery Box'));
+    }
     if (d.me && it.feedable) actions.push(h('a', { class: 'btn', href: '/pets', onClick: (e) => { e.preventDefault(); ctx.navigate('/pets'); } }, 'Feed a pet'));
+    const extraMeta = it.id === 'mystery_box' && mbStatus ? ` · ${mbStatus.opened_today}/${mbStatus.open_limit} opened today` : '';
     return h('div', { class: 'panel stack' }, h('div', { class: 'row' }, h('span', { class: `chest ${it.openable || it.id === 'mystery_box' ? '' : ''}` }, ico(it.icon, 64)),
-      h('div', h('h2', it.name), h('div', { class: 'faint' }, `${it.kind} · you have ${num(it.qty)}`))),
+      h('div', h('h2', it.name), h('div', { class: 'faint' }, `${it.kind} · you have ${num(it.qty)}${extraMeta}`))),
       it.desc ? h('p', { class: 'mute' }, clean(it.desc)) : null, h('div', { class: 'row' }, actions));
   }
 

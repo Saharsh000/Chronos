@@ -116,3 +116,79 @@ class EconomyApiTests(WebCase):
     async def test_csrf_header_required(self) -> None:
         r = await self.client.post("/api/rewards/work", headers={"Cookie": self.headers()["Cookie"]})
         self.assertEqual(r.status, 403)
+
+    async def test_mystery_box_daily_open_limit_and_cross_guild_cap(self) -> None:
+        await self.db.add_item(UID, GID, "mystery_box", 7)
+        with mock.patch("random.choices", return_value=[{"kind": "coins", "min": 100, "max": 100, "weight": 1}]):
+            for expected_opened in range(1, economy.MYSTERY_BOX_DAILY_OPEN_LIMIT + 1):
+                st, o = await self.post("/api/bag/open", {"box": "mystery"})
+                self.assertEqual(st, 200)
+                self.assertEqual(o["openings"][0]["opened_today"], expected_opened)
+            # 6th open on same IST day must be rejected and preserve inventory
+            st, err = await self.post("/api/bag/open", {"box": "mystery"})
+            self.assertEqual((st, err["code"]), (429, "daily_open_limit"))
+            self.assertEqual(await self.db.get_item_qty(UID, GID, "mystery_box"), 2)
+
+            # Trying in another guild as the same person must ALSO hit the 5/day limit
+            await self.db.add_item(UID, GID + 1, "mystery_box", 1)
+            alt = await self.db.open_mystery_box(UID, GID + 1)
+            self.assertEqual((alt["success"], alt.get("reason")), (False, "daily_open_limit"))
+
+            # Next IST day resets the daily limit
+            tomorrow = int(time.time()) + 86400
+            next_open = await self.db.open_mystery_box(UID, GID, now=tomorrow)
+            self.assertTrue(next_open["success"])
+            self.assertEqual(next_open["opened_today"], 1)
+
+    async def test_mystery_box_buy_limit_inventory_cap_and_no_infinite_money(self) -> None:
+        # Coin EV per box must be strictly below box shop price
+        total_w = sum(r["weight"] for r in economy.BOX_REWARDS)
+        coin_ev = sum(
+            r["weight"] * ((r["min"] + r["max"]) / 2)
+            for r in economy.BOX_REWARDS
+            if r["kind"] == "coins"
+        ) / total_w
+        self.assertLess(coin_ev, economy.SHOP_ITEMS["mystery_box"]["price"])
+
+        await self.db.add_coins(UID, GID, 5_000_000)
+        # Cannot buy 6 mystery boxes in one day
+        st, err = await self.post("/api/shop/buy", {"item": "mystery_box", "quantity": 6})
+        self.assertEqual((st, err["code"]), (429, "daily_buy_limit"))
+
+        # Buy 3 + 2 = 5 succeeds; 6th fails
+        st, b1 = await self.post("/api/shop/buy", {"item": "mystery_box", "quantity": 3})
+        self.assertEqual((st, b1["quantity"]), (200, 3))
+        st, b2 = await self.post("/api/shop/buy", {"item": "mystery_box", "quantity": 2})
+        self.assertEqual((st, b2["quantity"]), (200, 2))
+        st, err = await self.post("/api/shop/buy", {"item": "mystery_box", "quantity": 1})
+        self.assertEqual((st, err["code"]), (429, "daily_buy_limit"))
+
+        # Inventory cap blocks buying more even on a future day if already holding max_inventory
+        await self.db.add_item(UID, GID, "mystery_box", economy.MYSTERY_BOX_MAX_INVENTORY)
+        inv_err = await self.db.buy_item(UID, GID, "mystery_box", 1, now=int(time.time()) + 86400)
+        self.assertEqual((inv_err["success"], inv_err.get("reason")), (False, "inventory_full"))
+
+        # General bulk cap rejects buying 100 items
+        st_bulk, e_bulk = await self.post("/api/shop/buy", {"item": "streak_freeze", "quantity": 100})
+        self.assertEqual((st_bulk, e_bulk["code"]), (400, "bad_quantity"))
+        db_bulk = await self.db.buy_item(UID, GID, "streak_freeze", 100)
+        self.assertEqual((db_bulk["success"], db_bulk.get("reason")), (False, "max_buy_limit"))
+
+    async def test_mystery_box_duplicate_title_and_lifetime_earned(self) -> None:
+        await self.db.add_item(UID, GID, "title_legend", 1)
+        await self.db.add_item(UID, GID, "mystery_box", 2)
+        before_curr = await self.db.get_or_create_currency(UID, GID)
+
+        with mock.patch("random.choices", return_value=[{"kind": "item", "item_id": "title_legend", "qty": 1, "weight": 3}]):
+            r1 = await self.db.open_mystery_box(UID, GID)
+        self.assertTrue(r1["success"])
+        self.assertEqual(r1["reward"]["kind"], "xp")
+        self.assertEqual(r1["reward"]["duplicate_of"], "title_legend")
+        self.assertEqual(await self.db.get_item_qty(UID, GID, "title_legend"), 1)
+
+        with mock.patch("random.choices", return_value=[{"kind": "coins", "min": 2500, "max": 2500, "weight": 1}]):
+            r2 = await self.db.open_mystery_box(UID, GID)
+        self.assertTrue(r2["success"])
+        after_curr = await self.db.get_or_create_currency(UID, GID)
+        self.assertEqual(after_curr["coins"], before_curr["coins"] + 2500)
+        self.assertEqual(after_curr["lifetime_earned"], before_curr["lifetime_earned"])

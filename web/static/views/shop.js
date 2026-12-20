@@ -38,20 +38,30 @@ export default async function shop(root, ctx) {
   }
 
   function stepper(it) {
-    const input = h('input', { type: 'number', min: 1, max: 1000, value: qty[it.id] || 1, 'aria-label': `Quantity of ${it.name}`, inputmode: 'numeric' });
-    const set = (v) => { v = Math.max(1, Math.min(1000, Math.floor(Number(v) || 1))); qty[it.id] = v; input.value = v; refresh(); };
+    const cap = typeof it.max_qty === 'number' ? it.max_qty : 25;
+    const clampedCap = Math.max(1, cap);
+    if ((qty[it.id] || 1) > clampedCap) qty[it.id] = clampedCap;
+    const input = h('input', { type: 'number', min: 1, max: clampedCap, value: qty[it.id] || 1, 'aria-label': `Quantity of ${it.name}`, inputmode: 'numeric', disabled: cap <= 0 });
+    const set = (v) => { v = Math.max(1, Math.min(clampedCap, Math.floor(Number(v) || 1))); qty[it.id] = v; input.value = v; refresh(); };
     const total = h('span', { class: 'price' });
     const btn = h('button', { class: 'btn primary', onClick: (e) => buy(it, e.currentTarget) });
     function refresh() {
-      const q = qty[it.id] || 1, cost = q * it.price, ok = cost <= d.coins;
+      const q = qty[it.id] || 1, cost = q * it.price, ok = cost <= d.coins && cap > 0;
       total.replaceChildren(ico('chronocoin', 20), num(cost));
-      btn.disabled = !ok; btn.textContent = ok ? 'Buy' : `Need ${num(cost - d.coins)} more`;
+      btn.disabled = !ok;
+      if (cap <= 0) {
+        btn.textContent = it.id === 'mystery_box' && it.owned_qty >= (it.max_inventory || 10)
+          ? `Bag full (${it.owned_qty}/${it.max_inventory || 10})`
+          : 'Daily limit reached';
+      } else {
+        btn.textContent = ok ? 'Buy' : `Need ${num(cost - d.coins)} more`;
+      }
     }
     input.addEventListener('input', () => set(input.value));
     const el = h('div', { class: 'row', style: { justifyContent: 'space-between' } },
       h('div', { class: 'stepper' },
-        h('button', { type: 'button', 'aria-label': 'One fewer', onClick: () => set((qty[it.id] || 1) - 1) }, '−'), input,
-        h('button', { type: 'button', 'aria-label': 'One more', onClick: () => set((qty[it.id] || 1) + 1) }, '+')),
+        h('button', { type: 'button', 'aria-label': 'One fewer', disabled: cap <= 0, onClick: () => set((qty[it.id] || 1) - 1) }, '−'), input,
+        h('button', { type: 'button', 'aria-label': 'One more', disabled: cap <= 0, onClick: () => set((qty[it.id] || 1) + 1) }, '+')),
       total);
     refresh();
     return h('div', { class: 'stack', style: { gap: '10px' } }, el, btn);
@@ -75,6 +85,7 @@ export default async function shop(root, ctx) {
           meta ? h('div', { class: 'faint' }, meta) : null)),
       h('p', { class: 'mute', style: { fontSize: '.9rem' } }, clean(it.desc)),
       it.type !== 'title' && it.owned_qty ? h('span', { class: 'faint' }, `You own ${num(it.owned_qty)}`) : null,
+      it.id === 'mystery_box' && it.daily_buy_limit ? h('span', { class: 'faint' }, `Today: ${it.daily_buy_used || 0}/${it.daily_buy_limit} bought · Bag max ${it.max_inventory || 10}`) : null,
       it.server_role ? h('span', { class: 'faint' }, 'Server exclusive') : null,
       it.type === 'title' ? titleAction(it) : stepper(it));
   }

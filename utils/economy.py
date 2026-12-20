@@ -24,7 +24,7 @@ SHOP_ITEMS: dict[str, dict[str, Any]] = {
         "emoji": "\U0001F381",  # 🎁
         "price": 7500,
         "type": "consumable",
-        "description": "A box of random goodies - Chronocoins, XP, or even a rare item. Open with `.openbox`.",
+        "description": "A box of random goodies - Chronocoins, XP, or even a rare item. Open with `.openbox` (limit 5/day).",
     },
     "streak_freeze": {
         "name": "Streak Freeze",
@@ -147,15 +147,24 @@ def resolve_item_id(text: str) -> Optional[str]:
 
 
 # --------------------------------------------------------------------- #
-# Mystery box rewards (scaled for 50k+ player economy)
+# Mystery box rewards & anti-exploit limits
 # --------------------------------------------------------------------- #
+# Expected coin payout MUST stay strictly below mystery_box shop price (7,500)
+# so buying & opening boxes cannot print infinite Chronocoins:
+#   0.42 * 3,250 + 0.25 * 6,000 + 0.05 * 14,000 = 3,565 Chronocoins/box (~47.5% return).
+MYSTERY_BOX_DAILY_OPEN_LIMIT = 5
+MYSTERY_BOX_DAILY_BUY_LIMIT = 5
+MYSTERY_BOX_MAX_INVENTORY = 10
+MAX_SHOP_BUY_QUANTITY = 25
+MYSTERY_BOX_DUPLICATE_TITLE_XP = 1500
+
 # Each entry: relative weight + what it grants when rolled.
 BOX_REWARDS: list[dict[str, Any]] = [
-    {"weight": 40, "kind": "coins", "min": 6000,  "max": 15000},
-    {"weight": 25, "kind": "coins", "min": 15000, "max": 30000},
-    {"weight": 15, "kind": "xp",    "min": 800,   "max": 2500},
-    {"weight": 10, "kind": "item",  "item_id": "streak_freeze", "qty": 1},
-    {"weight": 7,  "kind": "coins", "min": 35000, "max": 75000},
+    {"weight": 42, "kind": "coins", "min": 2000,  "max": 4500},
+    {"weight": 25, "kind": "coins", "min": 4500,  "max": 7500},
+    {"weight": 18, "kind": "xp",    "min": 800,   "max": 2500},
+    {"weight": 7,  "kind": "item",  "item_id": "streak_freeze", "qty": 1},
+    {"weight": 5,  "kind": "coins", "min": 10000, "max": 18000},
     {"weight": 3,  "kind": "item",  "item_id": "title_legend",  "qty": 1},
 ]
 

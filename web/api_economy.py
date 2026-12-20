@@ -23,7 +23,7 @@ from .common import Ctx, Routes, fail
 log = logging.getLogger("web.economy")
 routes = Routes()
 
-MAX_BUY = 1000
+MAX_BUY = economy.MAX_SHOP_BUY_QUANTITY
 
 
 # ---------------------------------------------------------------------- #
@@ -247,13 +247,28 @@ async def shop(c: Ctx):
     inv = await c.db.get_inventory(c.uid, c.gid)
     stats = await c.db.get_or_create_user_stats(c.uid, c.gid)
     cur = await c.db.get_or_create_currency(c.uid, c.gid)
+    mbox_status = await c.db.get_mystery_box_daily_status(c.uid, c.gid)
     equipped = stats.get("equipped_title")
     for it in cat:
         it["owned_qty"] = inv.get(it["id"], 0)
         if it["type"] == "title":
             it["owned"] = it["owned_qty"] > 0
             it["equipped"] = bool(equipped and equipped == it.get("title_text"))
-    return {"items": cat, "coins": cur["coins"], "candy": cur.get("candy", 0), "equipped_title": equipped}
+        elif it["id"] == "mystery_box":
+            bag_room = max(0, mbox_status["max_inventory"] - mbox_status["owned"])
+            it["max_qty"] = min(MAX_BUY, mbox_status["buys_remaining"], bag_room)
+            it["daily_buy_used"] = mbox_status["bought_today"]
+            it["daily_buy_limit"] = mbox_status["buy_limit"]
+            it["max_inventory"] = mbox_status["max_inventory"]
+        else:
+            it["max_qty"] = MAX_BUY
+    return {
+        "items": cat,
+        "coins": cur["coins"],
+        "candy": cur.get("candy", 0),
+        "equipped_title": equipped,
+        "mystery_box_status": mbox_status,
+    }
 
 
 @routes.post("/api/shop/buy")
@@ -277,6 +292,16 @@ async def buy(c: Ctx):
             "not_found": ("That item doesn't exist.", 404),
             "title_quantity": ("You can only buy 1 of a title at a time - it's a one-time unlock.", 400),
             "event_item": ("That's a Halloween event item - get it from the Halloween page.", 400),
+            "invalid_quantity": ("Quantity must be a whole number of at least 1.", 400),
+            "max_buy_limit": (f"You can buy at most {r.get('limit', MAX_BUY)} of an item in one purchase.", 400),
+            "daily_buy_limit": (
+                f"Daily Mystery Box purchase limit reached ({r.get('bought_today', 5)}/{r.get('limit', 5)} bought today).",
+                429,
+            ),
+            "inventory_full": (
+                f"You can hold at most {r.get('max_owned', economy.MYSTERY_BOX_MAX_INVENTORY)} Mystery Boxes at once.",
+                409,
+            ),
         }
         msg, status = reasons.get(r["reason"], ("Purchase failed.", 400))
         raise fail(msg, status, r["reason"])
@@ -320,9 +345,10 @@ async def bag(c: Ctx):
     for item_id, it in list(economy.SHOP_ITEMS.items()) + list(custom.items()):
         if it.get("type") == "title" and inv.get(item_id, 0) > 0:
             titles.append({"id": item_id, "text": it["title_text"], "name": it.get("name", item_id)})
+    mbox_status = await c.db.get_mystery_box_daily_status(uid, c.gid, now=now)
     return {"now": now, "user": c.person(uid), "me": uid == c.uid, "items": items, "effects": effects, "titles": titles,
             "equipped_title": stats.get("equipped_title"), "coins": cur["coins"], "candy": cur.get("candy", 0),
-            "total_qty": sum(i["qty"] for i in items)}
+            "total_qty": sum(i["qty"] for i in items), "mystery_box_status": mbox_status}
 
 
 @routes.post("/api/bag/use")
@@ -387,15 +413,23 @@ async def _open_hallo(c: Ctx, box_id: str, qty: int) -> dict[str, Any]:
 async def _open_mystery(c: Ctx) -> dict[str, Any]:
     r = await c.db.open_mystery_box(c.uid, c.gid)
     if not r["success"]:
+        if r.get("reason") == "daily_open_limit":
+            raise fail(
+                f"Daily Mystery Box limit reached ({r['opened_today']}/{r['limit']} opened today). Come back tomorrow.",
+                429,
+                "daily_open_limit",
+            )
         raise fail("You don't have a Mystery Box. Buy one in the shop.", 404, "not_owned")
     rw = r["reward"]
     out: dict[str, Any] = {"kind": "mystery", "reward": {"kind": rw["kind"]}}
     if rw["kind"] in ("coins", "xp"):
         out["reward"]["amount"] = rw["amount"]
+        if rw.get("duplicate_of"):
+            out["reward"]["duplicate_of"] = rw["duplicate_of"]
     else:
         si = economy.SHOP_ITEMS.get(rw["item_id"], {})
         out["reward"].update({"item_id": rw["item_id"], "name": si.get("name", rw["item_id"]), "emoji": si.get("emoji", ""), "qty": rw["qty"]})
-    out.update({k: r[k] for k in ("leveled_up", "old_level", "new_level")})
+    out.update({k: r[k] for k in ("leveled_up", "old_level", "new_level", "opened_today", "daily_limit", "remaining_today")})
     level_events(c, r)
     return out
 
@@ -408,8 +442,8 @@ async def open_boxes(c: Ctx):
         qty = int(b.get("qty", 1))
     except (TypeError, ValueError):
         raise fail("Quantity must be a whole number.", 400, "bad_quantity")
-    if qty < 1 or qty > 1000:
-        raise fail("Quantity must be at least 1.", 400, "bad_quantity")
+    if qty < 1 or qty > MAX_BUY:
+        raise fail(f"Quantity must be between 1 and {MAX_BUY}.", 400, "bad_quantity")
     which = str(b.get("box") or "auto").strip().lower()
     inv = await c.db.get_inventory(c.uid, c.gid)
     openings: list[dict[str, Any]] = []
@@ -428,7 +462,13 @@ async def open_boxes(c: Ctx):
         else:
             raise fail("You don't have any boxes to open. Study, claim your daily, or buy a Mystery Box in the shop.", 404, "no_boxes")
     elif which in ("mystery", "mystery_box", "mysterybox", "gift"):
-        openings.append(await _open_mystery(c))
+        for _ in range(min(qty, economy.MYSTERY_BOX_DAILY_OPEN_LIMIT)):
+            try:
+                openings.append(await _open_mystery(c))
+            except Exception:
+                if not openings:
+                    raise
+                break
     else:
         box_id = halloween_catalog.resolve_box_id(which)
         if not box_id:

@@ -153,13 +153,17 @@ CREATE TABLE IF NOT EXISTS pomodoro_sessions (
 -- goes up (spending doesn't reduce it) - it's what economy-themed
 -- achievements and the Hall of Fame "Richest" record check against.
 CREATE TABLE IF NOT EXISTS user_currency (
-    user_id         INTEGER NOT NULL,
-    guild_id        INTEGER NOT NULL,
-    coins           INTEGER NOT NULL DEFAULT 0,
-    lifetime_earned INTEGER NOT NULL DEFAULT 0,
-    boxes_opened    INTEGER NOT NULL DEFAULT 0,
-    items_purchased INTEGER NOT NULL DEFAULT 0,
-    candy           INTEGER NOT NULL DEFAULT 0,
+    user_id           INTEGER NOT NULL,
+    guild_id          INTEGER NOT NULL,
+    coins             INTEGER NOT NULL DEFAULT 0,
+    lifetime_earned   INTEGER NOT NULL DEFAULT 0,
+    boxes_opened      INTEGER NOT NULL DEFAULT 0,
+    items_purchased   INTEGER NOT NULL DEFAULT 0,
+    candy             INTEGER NOT NULL DEFAULT 0,
+    mbox_open_date    TEXT,
+    mbox_opened_today INTEGER NOT NULL DEFAULT 0,
+    mbox_buy_date     TEXT,
+    mbox_bought_today INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, guild_id)
 );
 
@@ -452,9 +456,13 @@ SESSIONS_MIGRATIONS: dict[str, str] = {
     "credited_elements": "ALTER TABLE sessions ADD COLUMN credited_elements TEXT",
 }
 
-# Halloween Event: Seasonal currency (Candy)
+# Halloween Event: Seasonal currency (Candy) & Mystery Box daily limits
 USER_CURRENCY_MIGRATIONS: dict[str, str] = {
     "candy": "ALTER TABLE user_currency ADD COLUMN candy INTEGER NOT NULL DEFAULT 0",
+    "mbox_open_date": "ALTER TABLE user_currency ADD COLUMN mbox_open_date TEXT",
+    "mbox_opened_today": "ALTER TABLE user_currency ADD COLUMN mbox_opened_today INTEGER NOT NULL DEFAULT 0",
+    "mbox_buy_date": "ALTER TABLE user_currency ADD COLUMN mbox_buy_date TEXT",
+    "mbox_bought_today": "ALTER TABLE user_currency ADD COLUMN mbox_bought_today INTEGER NOT NULL DEFAULT 0",
 }
 
 USER_PETS_MIGRATIONS: dict[str, str] = {
@@ -1505,17 +1513,19 @@ class Database:
         return currency["coins"]
 
     async def spend_coins(self, user_id: int, guild_id: int, amount: int) -> bool:
-        """Attempt to deduct `amount` coins. Returns False (no change
-        made) if the balance is insufficient."""
-        currency = await self.get_or_create_currency(user_id, guild_id)
-        if currency["coins"] < amount:
+        """Attempt to deduct `amount` coins atomically. Returns False (no
+        change made) if the balance is insufficient or amount is invalid."""
+        if amount < 0:
             return False
-        await self.conn.execute(
-            "UPDATE user_currency SET coins = coins - ? WHERE user_id = ? AND guild_id = ?",
-            (amount, user_id, guild_id),
+        if amount == 0:
+            return True
+        await self.get_or_create_currency(user_id, guild_id)
+        cur = await self.conn.execute(
+            "UPDATE user_currency SET coins = coins - ? WHERE user_id = ? AND guild_id = ? AND coins >= ?",
+            (amount, user_id, guild_id, amount),
         )
         await self.conn.commit()
-        return True
+        return cur.rowcount > 0
 
     # ------------------------------------------------------------------ #
     # Candy (Seasonal Event Currency)
@@ -1601,16 +1611,15 @@ class Database:
         await self.conn.commit()
 
     async def remove_item(self, user_id: int, guild_id: int, item_id: str, qty: int = 1) -> bool:
-        """Returns False (no change made) if fewer than `qty` are owned."""
-        owned = await self.get_item_qty(user_id, guild_id, item_id)
-        if owned < qty:
+        """Atomically deduct `qty` items. Returns False if fewer than `qty` are owned."""
+        if qty <= 0:
             return False
-        await self.conn.execute(
-            "UPDATE user_inventory SET quantity = quantity - ? WHERE user_id = ? AND guild_id = ? AND item_id = ?",
-            (qty, user_id, guild_id, item_id),
+        cur = await self.conn.execute(
+            "UPDATE user_inventory SET quantity = quantity - ? WHERE user_id = ? AND guild_id = ? AND item_id = ? AND quantity >= ?",
+            (qty, user_id, guild_id, item_id, qty),
         )
         await self.conn.commit()
-        return True
+        return cur.rowcount > 0
 
     # ------------------------------------------------------------------ #
     # Timed boost effects (xp_boost / coin_boost)
@@ -1673,15 +1682,56 @@ class Database:
     # ------------------------------------------------------------------ #
     # Shop: buying, activating boosts, opening mystery boxes
     # ------------------------------------------------------------------ #
-    async def buy_item(self, user_id: int, guild_id: int, item_id: str, quantity: int = 1) -> dict[str, Any]:
+    async def get_mystery_box_daily_status(
+        self, user_id: int, guild_id: int, now: Optional[int] = None
+    ) -> dict[str, Any]:
+        """Return today's Mystery Box open/buy counts across guilds for this user and remaining quotas."""
+        now = now if now is not None else int(time.time())
+        today = streaks.date_str(now)
+        cur = await self.conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(CASE WHEN mbox_open_date = ? THEN mbox_opened_today ELSE 0 END), 0) AS opened_today,
+                COALESCE(SUM(CASE WHEN mbox_buy_date  = ? THEN mbox_bought_today ELSE 0 END), 0) AS bought_today
+            FROM user_currency
+            WHERE user_id = ?
+            """,
+            (today, today, user_id),
+        )
+        row = await cur.fetchone()
+        opened_today = int(row["opened_today"]) if row else 0
+        bought_today = int(row["bought_today"]) if row else 0
+        owned = await self.get_item_qty(user_id, guild_id, "mystery_box")
+        return {
+            "date": today,
+            "opened_today": opened_today,
+            "open_limit": economy.MYSTERY_BOX_DAILY_OPEN_LIMIT,
+            "opens_remaining": max(0, economy.MYSTERY_BOX_DAILY_OPEN_LIMIT - opened_today),
+            "bought_today": bought_today,
+            "buy_limit": economy.MYSTERY_BOX_DAILY_BUY_LIMIT,
+            "buys_remaining": max(0, economy.MYSTERY_BOX_DAILY_BUY_LIMIT - bought_today),
+            "owned": owned,
+            "max_inventory": economy.MYSTERY_BOX_MAX_INVENTORY,
+        }
+
+    async def buy_item(
+        self, user_id: int, guild_id: int, item_id: str, quantity: int = 1, now: Optional[int] = None
+    ) -> dict[str, Any]:
         """Purchase a shop item - either a built-in one (see
         utils/economy.py SHOP_ITEMS) or a custom tag this server's dev
         added (see cogs/customization.py). `quantity` stacks for
         consumables/boosts; titles are always exactly 1 (one-time
         unlock). Returns {'success': True, 'item': {...}, 'quantity':
         int, 'total_price': int} or {'success': False, 'reason':
-        'not_found' | 'already_owned' | 'title_quantity' | 'insufficient_funds'}.
+        'not_found' | 'already_owned' | 'title_quantity' |
+        'insufficient_funds' | 'invalid_quantity' | 'max_buy_limit' |
+        'daily_buy_limit' | 'inventory_full'}.
         """
+        if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity < 1:
+            return {"success": False, "reason": "invalid_quantity"}
+        if quantity > economy.MAX_SHOP_BUY_QUANTITY:
+            return {"success": False, "reason": "max_buy_limit", "limit": economy.MAX_SHOP_BUY_QUANTITY}
+
         item = economy.SHOP_ITEMS.get(item_id)
         if item is None:
             custom = await self.get_custom_tags(guild_id)
@@ -1698,6 +1748,26 @@ class Database:
             if owned > 0:
                 return {"success": False, "reason": "already_owned"}
 
+        now = now if now is not None else int(time.time())
+        today = streaks.date_str(now)
+        if item_id == "mystery_box":
+            status = await self.get_mystery_box_daily_status(user_id, guild_id, now=now)
+            if status["bought_today"] + quantity > economy.MYSTERY_BOX_DAILY_BUY_LIMIT:
+                return {
+                    "success": False,
+                    "reason": "daily_buy_limit",
+                    "limit": economy.MYSTERY_BOX_DAILY_BUY_LIMIT,
+                    "bought_today": status["bought_today"],
+                    "remaining": status["buys_remaining"],
+                }
+            if status["owned"] + quantity > economy.MYSTERY_BOX_MAX_INVENTORY:
+                return {
+                    "success": False,
+                    "reason": "inventory_full",
+                    "max_owned": economy.MYSTERY_BOX_MAX_INVENTORY,
+                    "owned": status["owned"],
+                }
+
         total_price = item["price"] * quantity
         spent = await self.spend_coins(user_id, guild_id, total_price)
         if not spent:
@@ -1705,10 +1775,22 @@ class Database:
 
         await self.add_item(user_id, guild_id, item_id, quantity)
         await self.get_or_create_currency(user_id, guild_id)
-        await self.conn.execute(
-            "UPDATE user_currency SET items_purchased = items_purchased + ? WHERE user_id = ? AND guild_id = ?",
-            (quantity, user_id, guild_id),
-        )
+        if item_id == "mystery_box":
+            await self.conn.execute(
+                """
+                UPDATE user_currency
+                SET items_purchased = items_purchased + ?,
+                    mbox_bought_today = CASE WHEN mbox_buy_date = ? THEN mbox_bought_today + ? ELSE ? END,
+                    mbox_buy_date = ?
+                WHERE user_id = ? AND guild_id = ?
+                """,
+                (quantity, today, quantity, quantity, today, user_id, guild_id),
+            )
+        else:
+            await self.conn.execute(
+                "UPDATE user_currency SET items_purchased = items_purchased + ? WHERE user_id = ? AND guild_id = ?",
+                (quantity, user_id, guild_id),
+            )
         await self.conn.commit()
         return {"success": True, "item": item, "quantity": quantity, "total_price": total_price}
 
@@ -1731,35 +1813,69 @@ class Database:
         return {"success": True, "item": item, "expires_at": expires_at}
 
     async def open_mystery_box(self, user_id: int, guild_id: int, now: Optional[int] = None) -> dict[str, Any]:
-        """Consume one owned Mystery Box and roll its reward."""
+        """Consume one owned Mystery Box (max 5/day per user) and roll its reward."""
         now = now if now is not None else int(time.time())
+        today = streaks.date_str(now)
+        await self.get_or_create_currency(user_id, guild_id)
+
+        status = await self.get_mystery_box_daily_status(user_id, guild_id, now=now)
+        if status["opened_today"] >= economy.MYSTERY_BOX_DAILY_OPEN_LIMIT:
+            return {
+                "success": False,
+                "reason": "daily_open_limit",
+                "limit": economy.MYSTERY_BOX_DAILY_OPEN_LIMIT,
+                "opened_today": status["opened_today"],
+                "remaining": 0,
+            }
+
         removed = await self.remove_item(user_id, guild_id, "mystery_box", 1)
         if not removed:
             return {"success": False, "reason": "not_owned"}
 
         reward = economy.roll_mystery_box()
+        if reward["kind"] == "item" and economy.SHOP_ITEMS.get(reward["item_id"], {}).get("type") == "title":
+            if await self.get_item_qty(user_id, guild_id, reward["item_id"]) > 0:
+                reward = {
+                    "kind": "xp",
+                    "amount": economy.MYSTERY_BOX_DUPLICATE_TITLE_XP,
+                    "duplicate_of": reward["item_id"],
+                }
+
         old_level = new_level = None
         if reward["kind"] == "coins":
-            await self.add_coins(user_id, guild_id, reward["amount"])
+            # Credit wallet directly without inflating lifetime_earned leaderboard/achievements.
+            await self.conn.execute(
+                "UPDATE user_currency SET coins = coins + ? WHERE user_id = ? AND guild_id = ?",
+                (reward["amount"], user_id, guild_id),
+            )
         elif reward["kind"] == "xp":
             result = await self.grant_xp(user_id, guild_id, reward["amount"])
             old_level, new_level = result["old_level"], result["new_level"]
         elif reward["kind"] == "item":
             await self.add_item(user_id, guild_id, reward["item_id"], reward["qty"])
 
-        await self.get_or_create_currency(user_id, guild_id)
         await self.conn.execute(
-            "UPDATE user_currency SET boxes_opened = boxes_opened + 1 WHERE user_id = ? AND guild_id = ?",
-            (user_id, guild_id),
+            """
+            UPDATE user_currency
+            SET boxes_opened = boxes_opened + 1,
+                mbox_opened_today = CASE WHEN mbox_open_date = ? THEN mbox_opened_today + 1 ELSE 1 END,
+                mbox_open_date = ?
+            WHERE user_id = ? AND guild_id = ?
+            """,
+            (today, today, user_id, guild_id),
         )
         await self.conn.commit()
 
+        opened_after = status["opened_today"] + 1
         return {
             "success": True,
             "reward": reward,
             "old_level": old_level,
             "new_level": new_level,
             "leveled_up": bool(new_level is not None and old_level is not None and new_level > old_level),
+            "opened_today": opened_after,
+            "daily_limit": economy.MYSTERY_BOX_DAILY_OPEN_LIMIT,
+            "remaining_today": max(0, economy.MYSTERY_BOX_DAILY_OPEN_LIMIT - opened_after),
         }
 
     # ------------------------------------------------------------------ #

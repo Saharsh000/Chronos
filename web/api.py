@@ -1067,7 +1067,25 @@ async def api_buy_shop_item(request: web.Request) -> web.Response:
 
     result = await db.buy_item(user_id, guild_id, item_id, qty)
     if not result.get("success"):
-        return web.json_response({"error": result.get("message", "Purchase failed")}, status=400)
+        reasons = {
+            "insufficient_funds": ("Not enough Chronocoins.", 402),
+            "already_owned": ("You already own that title.", 409),
+            "not_found": ("Item not found.", 404),
+            "title_quantity": ("Titles can only be bought 1 at a time.", 400),
+            "event_item": ("Event-only item.", 400),
+            "invalid_quantity": ("Quantity must be at least 1.", 400),
+            "max_buy_limit": (f"Max {result.get('limit', 25)} items per purchase.", 400),
+            "daily_buy_limit": (
+                f"Daily Mystery Box purchase limit reached ({result.get('bought_today', 5)}/{result.get('limit', 5)} today).",
+                429,
+            ),
+            "inventory_full": (
+                f"You can hold at most {result.get('max_owned', 10)} Mystery Boxes at once.",
+                409,
+            ),
+        }
+        msg, st = reasons.get(result.get("reason", ""), (result.get("message", "Purchase failed"), 400))
+        return web.json_response({"error": msg, "code": result.get("reason")}, status=st)
 
     return web.json_response({"status": "ok", "message": result.get("message", "Item purchased!")})
 
@@ -1085,11 +1103,18 @@ async def api_use_item(request: web.Request) -> web.Response:
 
     # Handle Mystery Box
     if item_id == "mystery_box":
-        qty = await db.get_item_qty(user_id, guild_id, "mystery_box")
-        if qty <= 0:
-            return web.json_response({"error": "You don't have any Mystery Boxes."}, status=400)
         now = int(time.time())
         res = await db.open_mystery_box(user_id, guild_id, now=now)
+        if not res.get("success"):
+            if res.get("reason") == "daily_open_limit":
+                return web.json_response(
+                    {
+                        "error": f"Daily Mystery Box limit reached ({res['opened_today']}/{res['limit']} opened today).",
+                        "code": "daily_open_limit",
+                    },
+                    status=429,
+                )
+            return web.json_response({"error": "You don't have any Mystery Boxes.", "code": "not_owned"}, status=400)
         return web.json_response({"status": "ok", "type": "mystery_box", "reward": res})
 
     # Handle Boosts
