@@ -1,0 +1,546 @@
+{
+  "version": "1.0",
+  "description": "Seed Formula Edition JEE Main & Advanced bank across Physics, Chemistry & Mathematics. Drop full Claude-generated chapter/subject JSON files into data/formulas/*.json.",
+  "questions": [
+    {
+      "id": "phy_gen_err_001",
+      "subject": "physics",
+      "section": "General Physics",
+      "chapter": "units-and-measurements",
+      "topic": "propagation-of-errors-in-combined-quantities",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "easy",
+      "question": "If $Z = \\frac{A^p B^q}{C^r}$, what is the maximum fractional error $\\frac{\\Delta Z}{Z}$?",
+      "options": {
+        "A": "$p\\frac{\\Delta A}{A} + q\\frac{\\Delta B}{B} + r\\frac{\\Delta C}{C}$",
+        "B": "$p\\frac{\\Delta A}{A} + q\\frac{\\Delta B}{B} - r\\frac{\\Delta C}{C}$",
+        "C": "$\\frac{\\Delta A}{A} + \\frac{\\Delta B}{B} + \\frac{\\Delta C}{C}$",
+        "D": "$\\sqrt{\\left(p\\frac{\\Delta A}{A}\\right)^2 + \\left(q\\frac{\\Delta B}{B}\\right)^2 - \\left(r\\frac{\\Delta C}{C}\\right)^2}$"
+      },
+      "answer": "A",
+      "concept": "Propagation of Errors in Powers & Quotients",
+      "explanation": "Maximum fractional errors always add regardless of whether terms appear in the numerator or denominator: $\\frac{\\Delta Z}{Z} = p\\frac{\\Delta A}{A} + q\\frac{\\Delta B}{B} + r\\frac{\\Delta C}{C}$."
+    },
+    {
+      "id": "phy_mech_kin_001",
+      "subject": "physics",
+      "section": "Mechanics",
+      "chapter": "kinematics",
+      "topic": "projectile-motion",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "easy",
+      "question": "Which equation gives the trajectory $y(x)$ of a projectile launched from the origin with speed $u$ at angle $\\theta$ above the horizontal?",
+      "options": {
+        "A": "$y = x\\tan\\theta - \\frac{gx^2}{2u^2\\cos^2\\theta}$",
+        "B": "$y = x\\tan\\theta - \\frac{gx^2}{2u^2\\sin^2\\theta}$",
+        "C": "$y = x\\cot\\theta - \\frac{gx^2}{u^2\\cos^2\\theta}$",
+        "D": "$y = x\\sin\\theta - \\frac{gx^2}{2u^2\\cos\\theta}$"
+      },
+      "answer": "A",
+      "concept": "Equation of Trajectory of a Projectile",
+      "explanation": "Eliminating $t = \\frac{x}{u\\cos\\theta}$ from $y = u\\sin\\theta\\,t - \\frac{1}{2}gt^2$ gives $y = x\\tan\\theta - \\frac{gx^2}{2u^2\\cos^2\\theta}$ (valid for uniform downward $g$, neglecting air drag)."
+    },
+    {
+      "id": "phy_mech_rot_001",
+      "subject": "physics",
+      "section": "Mechanics",
+      "chapter": "rotational-motion",
+      "topic": "rolling-motion-without-slipping",
+      "exam": "advanced",
+      "category": "formula",
+      "difficulty": "medium",
+      "question": "A rigid body of radius of gyration $k$ and radius $R$ rolls without slipping down an incline of angle $\\theta$. What is its linear acceleration $a$?",
+      "options": {
+        "A": "$\\frac{g\\sin\\theta}{1 + k^2/R^2}$",
+        "B": "$\\frac{g\\sin\\theta}{1 + R^2/k^2}$",
+        "C": "$g\\sin\\theta\\left(1 - \\frac{k^2}{R^2}\\right)$",
+        "D": "$\\frac{g\\cos\\theta}{1 + k^2/R^2}$"
+      },
+      "answer": "A",
+      "concept": "Pure Rolling Acceleration on an Inclined Plane",
+      "explanation": "From $mg\\sin\\theta - f = ma$ and $fR = mk^2(a/R)$, we get $a = \\frac{g\\sin\\theta}{1 + I/(mR^2)} = \\frac{g\\sin\\theta}{1 + k^2/R^2}$, valid while $f \\le \\mu_s mg\\cos\\theta$."
+    },
+    {
+      "id": "phy_mech_grav_001",
+      "subject": "physics",
+      "section": "Mechanics",
+      "chapter": "gravitation",
+      "topic": "gravitational-field-and-potential",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "medium",
+      "question": "What is the gravitational potential $V(r)$ inside a uniform solid sphere of mass $M$ and radius $R$ at distance $r < R$ from its centre?",
+      "options": {
+        "A": "$-\\frac{GM}{2R^3}(3R^2 - r^2)$",
+        "B": "$-\\frac{GM}{R^3}(R^2 - r^2)$",
+        "C": "$-\\frac{GM}{r}$",
+        "D": "$-\\frac{3GM}{2R} + \\frac{GMr^2}{R^3}$"
+      },
+      "answer": "A",
+      "concept": "Gravitational Potential Inside a Uniform Solid Sphere",
+      "explanation": "Using $E_g = -\\frac{GMr}{R^3}$ for $r < R$ and $V(R) = -\\frac{GM}{R}$, integrating gives $V(r) = -\\frac{GM}{2R^3}(3R^2 - r^2)$, so at the centre $V(0) = -\\frac{3GM}{2R}$."
+    },
+    {
+      "id": "phy_prop_fluid_001",
+      "subject": "physics",
+      "section": "Properties of Matter",
+      "chapter": "fluid-mechanics",
+      "topic": "viscosity-stokes-law-and-terminal-velocity",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "medium",
+      "question": "What is the terminal speed $v_t$ of a small sphere of radius $r$ and density $\\rho$ falling through a viscous fluid of density $\\sigma$ and viscosity $\\eta$?",
+      "options": {
+        "A": "$\\frac{2r^2(\\rho - \\sigma)g}{9\\eta}$",
+        "B": "$\\frac{9r^2(\\rho - \\sigma)g}{2\\eta}$",
+        "C": "$\\frac{2r(\\rho - \\sigma)g}{9\\eta}$",
+        "D": "$\\frac{4r^2(\\rho + \\sigma)g}{3\\eta}$"
+      },
+      "answer": "A",
+      "concept": "Stokes' Law Terminal Velocity",
+      "explanation": "Equating net downward weight $\\frac{4}{3}\\pi r^3(\\rho - \\sigma)g$ to Stokes drag $6\\pi\\eta r v_t$ gives $v_t = \\frac{2r^2(\\rho - \\sigma)g}{9\\eta}$ (laminar flow, small Reynolds number)."
+    },
+    {
+      "id": "phy_therm_001",
+      "subject": "physics",
+      "section": "Thermal Physics",
+      "chapter": "thermodynamics",
+      "topic": "work-done-in-thermodynamic-processes",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "easy",
+      "question": "How much work $W$ is done by $n$ moles of an ideal gas during a reversible adiabatic expansion from temperature $T_1$ to $T_2$?",
+      "options": {
+        "A": "$\\frac{nR(T_1 - T_2)}{\\gamma - 1}$",
+        "B": "$\\frac{nR(T_2 - T_1)}{\\gamma - 1}$",
+        "C": "$nR(T_1 - T_2)\\ln\\gamma$",
+        "D": "$\\frac{\\gamma nR(T_1 - T_2)}{\\gamma - 1}$"
+      },
+      "answer": "A",
+      "concept": "Work Done in Reversible Adiabatic Process",
+      "explanation": "Since $Q = 0$, the First Law gives $W = -\\Delta U = -nC_v(T_2 - T_1) = \\frac{nR(T_1 - T_2)}{\\gamma - 1}$, where $\\gamma = C_p / C_v$."
+    },
+    {
+      "id": "phy_wave_001",
+      "subject": "physics",
+      "section": "Oscillations and Waves",
+      "chapter": "waves",
+      "topic": "doppler-effect-in-sound",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "medium",
+      "question": "If sound speed in still air is $v$, an observer moves towards a stationary source with speed $v_o$, and the source moves towards the observer with speed $v_s$, what is the observed frequency $f'$?",
+      "options": {
+        "A": "$f\\left(\\frac{v + v_o}{v - v_s}\\right)$",
+        "B": "$f\\left(\\frac{v - v_o}{v + v_s}\\right)$",
+        "C": "$f\\left(\\frac{v + v_s}{v - v_o}\\right)$",
+        "D": "$f\\left(\\frac{v + v_o}{v + v_s}\\right)$"
+      },
+      "answer": "A",
+      "concept": "Doppler Effect in Sound (Both Approaching)",
+      "explanation": "Approaching observer increases the numerator ($v + v_o$) and approaching source compresses wavefronts in the denominator ($v - v_s$): $f' = f\\frac{v + v_o}{v - v_s}$ ($v_s < v$)."
+    },
+    {
+      "id": "phy_em_elec_001",
+      "subject": "physics",
+      "section": "Electricity and Magnetism",
+      "chapter": "electrostatics",
+      "topic": "continuous-charge-distributions",
+      "exam": "advanced",
+      "category": "formula",
+      "difficulty": "medium",
+      "question": "What is the axial electric field $E(x)$ at distance $x$ from the centre of a uniformly charged disc of radius $R$ and surface charge density $\\sigma$?",
+      "options": {
+        "A": "$\\frac{\\sigma}{2\\varepsilon_0}\\left(1 - \\frac{x}{\\sqrt{x^2 + R^2}}\\right)$",
+        "B": "$\\frac{\\sigma}{2\\varepsilon_0}\\left(1 - \\frac{R}{\\sqrt{x^2 + R^2}}\\right)$",
+        "C": "$\\frac{\\sigma}{\\varepsilon_0}\\left(1 - \\frac{x}{\\sqrt{x^2 + R^2}}\\right)$",
+        "D": "$\\frac{\\sigma R^2}{2\\varepsilon_0(x^2 + R^2)}$"
+      },
+      "answer": "A",
+      "concept": "Electric Field on the Axis of a Charged Disc",
+      "explanation": "Integrating concentric rings gives $E = \\frac{\\sigma}{2\\varepsilon_0}\\left(1 - \\frac{x}{\\sqrt{x^2 + R^2}}\\right)$ for $x > 0$, reducing to $\\frac{\\sigma}{2\\varepsilon_0}$ as $R \\to \\infty$."
+    },
+    {
+      "id": "phy_opt_ray_001",
+      "subject": "physics",
+      "section": "Optics",
+      "chapter": "ray-optics",
+      "topic": "thin-lens-formula-and-lens-maker-s-formula",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "easy",
+      "question": "For a thin lens of refractive index $\\mu_l$ placed in a medium of refractive index $\\mu_m$ with surface radii $R_1, R_2$, the Lens Maker's formula is:",
+      "options": {
+        "A": "$\\frac{1}{f} = \\left(\\frac{\\mu_l}{\\mu_m} - 1\\right)\\left(\\frac{1}{R_1} - \\frac{1}{R_2}\\right)$",
+        "B": "$\\frac{1}{f} = \\left(\\frac{\\mu_l}{\\mu_m} - 1\\right)\\left(\\frac{1}{R_1} + \\frac{1}{R_2}\\right)$",
+        "C": "$\\frac{1}{f} = (\\mu_l - \\mu_m)\\left(\\frac{1}{R_1} - \\frac{1}{R_2}\\right)$",
+        "D": "$\\frac{1}{f} = \\left(\\frac{\\mu_m}{\\mu_l} - 1\\right)\\left(\\frac{1}{R_2} - \\frac{1}{R_1}\\right)$"
+      },
+      "answer": "A",
+      "concept": "Lens Maker's Formula in an Arbitrary Medium",
+      "explanation": "Relative refractive index $\\mu_{\\text{rel}} = \\mu_l/\\mu_m$ enters as $(\\mu_l/\\mu_m - 1)(1/R_1 - 1/R_2)$ with standard Cartesian sign convention."
+    },
+    {
+      "id": "phy_mod_atoms_001",
+      "subject": "physics",
+      "section": "Modern Physics",
+      "chapter": "atoms",
+      "topic": "bohr-model-and-energy-levels",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "easy",
+      "question": "In Bohr's model for a hydrogen-like ion of atomic number $Z$, how do orbital radius $r_n$ and speed $v_n$ scale with principal quantum number $n$ and $Z$?",
+      "options": {
+        "A": "$r_n \\propto \\frac{n^2}{Z},\\quad v_n \\propto \\frac{Z}{n}$",
+        "B": "$r_n \\propto \\frac{n}{Z},\\quad v_n \\propto \\frac{Z^2}{n}$",
+        "C": "$r_n \\propto n^2 Z,\\quad v_n \\propto \\frac{n}{Z}$",
+        "D": "$r_n \\propto \\frac{Z}{n^2},\\quad v_n \\propto \\frac{n}{Z}$"
+      },
+      "answer": "A",
+      "concept": "Bohr Orbit Radius and Velocity Scaling",
+      "explanation": "$r_n = 0.529\\,\\frac{n^2}{Z}\\text{ Å}$ and $v_n = 2.18\\times 10^6\\,\\frac{Z}{n}\\text{ m/s}$, while energy scales as $E_n = -13.6\\,\\frac{Z^2}{n^2}\\text{ eV}$."
+    },
+    {
+      "id": "chem_phy_atom_001",
+      "subject": "chemistry",
+      "section": "Physical Chemistry",
+      "chapter": "atomic-structure",
+      "topic": "shapes-of-s-p-and-d-orbitals-radial-and-angular-nodes",
+      "exam": "main",
+      "category": "ncert_statement",
+      "difficulty": "easy",
+      "question": "According to NCERT Atomic Structure, what is the number of **radial nodes** and **angular nodes** for an orbital with quantum numbers $(n, l)$?",
+      "options": {
+        "A": "Radial: $n - l - 1$, Angular: $l$",
+        "B": "Radial: $n - l$, Angular: $l - 1$",
+        "C": "Radial: $l$, Angular: $n - l - 1$",
+        "D": "Radial: $n - 1$, Angular: $l$"
+      },
+      "answer": "A",
+      "concept": "Radial and Angular Nodes in Atomic Orbitals (NCERT)",
+      "explanation": "An orbital $(n, l)$ has $n - l - 1$ radial (spherical) nodes, $l$ angular (planar/conical) nodes, and $n - 1$ total nodes."
+    },
+    {
+      "id": "chem_phy_thermo_001",
+      "subject": "chemistry",
+      "section": "Physical Chemistry",
+      "chapter": "chemical-thermodynamics",
+      "topic": "relation-between-g-and-the-equilibrium-constant",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "easy",
+      "question": "How is standard Gibbs free energy change $\\Delta G^\\circ$ related to the equilibrium constant $K$ at temperature $T$?",
+      "options": {
+        "A": "$\\Delta G^\\circ = -RT\\ln K$",
+        "B": "$\\Delta G^\\circ = +RT\\ln K$",
+        "C": "$\\Delta G^\\circ = -\\frac{RT}{\\ln K}$",
+        "D": "$\\Delta G^\\circ = -2.303\\,R\\log_{10} K$"
+      },
+      "answer": "A",
+      "concept": "Gibbs Free Energy and Equilibrium Constant",
+      "explanation": "At equilibrium $\\Delta G = \\Delta G^\\circ + RT\\ln Q = 0$ with $Q = K$, yielding $\\Delta G^\\circ = -RT\\ln K = -2.303\\,RT\\log_{10}K$."
+    },
+    {
+      "id": "chem_phy_sol_001",
+      "subject": "chemistry",
+      "section": "Physical Chemistry",
+      "chapter": "solutions",
+      "topic": "abnormal-molar-mass-and-the-van-t-hoff-factor",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "medium",
+      "question": "When an electrolyte dissociates as $A_x B_y \\to x A^{y+} + y B^{x-}$ with degree of dissociation $\\alpha$, what is the van't Hoff factor $i$ (letting $n = x + y$)?",
+      "options": {
+        "A": "$i = 1 + (n - 1)\\alpha$",
+        "B": "$i = 1 - \\left(1 - \\frac{1}{n}\\right)\\alpha$",
+        "C": "$i = 1 + n\\alpha$",
+        "D": "$i = \\frac{1}{1 + (n - 1)\\alpha}$"
+      },
+      "answer": "A",
+      "concept": "van't Hoff Factor for Dissociation",
+      "explanation": "1 mole produces $(1 - \\alpha) + n\\alpha = 1 + (n - 1)\\alpha$ moles of solute particles in solution."
+    },
+    {
+      "id": "chem_phy_elec_001",
+      "subject": "chemistry",
+      "section": "Physical Chemistry",
+      "chapter": "electrochemistry",
+      "topic": "nernst-equation-and-its-applications",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "easy",
+      "question": "Using the NCERT approximation at $298\\text{ K}$ ($\\frac{2.303RT}{F} \\approx 0.059\\text{ V}$), the Nernst equation for $E_{\\text{cell}}$ is:",
+      "options": {
+        "A": "$E_{\\text{cell}} = E^\\circ_{\\text{cell}} - \\frac{0.059}{n}\\log_{10} Q$",
+        "B": "$E_{\\text{cell}} = E^\\circ_{\\text{cell}} + \\frac{0.059}{n}\\log_{10} Q$",
+        "C": "$E_{\\text{cell}} = E^\\circ_{\\text{cell}} - 0.059\\,n\\log_{10} Q$",
+        "D": "$E_{\\text{cell}} = E^\\circ_{\\text{cell}} - \\frac{0.059}{n}\\ln Q$"
+      },
+      "answer": "A",
+      "concept": "Nernst Equation at 298 K (NCERT)",
+      "explanation": "For an $n$-electron cell reaction at $298\\text{ K}$, $E_{\\text{cell}} = E^\\circ_{\\text{cell}} - \\frac{0.059}{n}\\log_{10} Q$."
+    },
+    {
+      "id": "chem_phy_kin_001",
+      "subject": "chemistry",
+      "section": "Physical Chemistry",
+      "chapter": "chemical-kinetics",
+      "topic": "half-life-of-a-reaction",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "medium",
+      "question": "How does the half-life $t_{1/2}$ of an $n$-th order reaction ($n \\ne 1$) depend on initial reactant concentration $[A]_0$?",
+      "options": {
+        "A": "$t_{1/2} \\propto [A]_0^{1 - n}$",
+        "B": "$t_{1/2} \\propto [A]_0^{n - 1}$",
+        "C": "$t_{1/2} \\propto [A]_0^{-n}$",
+        "D": "$t_{1/2}$ is independent of $[A]_0$ for all $n$"
+      },
+      "answer": "A",
+      "concept": "Half-life Scaling with Order of Reaction",
+      "explanation": "From integrated kinetics, $t_{1/2} \\propto \\frac{1}{[A]_0^{n-1}} = [A]_0^{1-n}$ (valid for $n \\ne 1$; for first order $n=1$, $t_{1/2} = \\frac{\\ln 2}{k}$ is independent of $[A]_0$)."
+    },
+    {
+      "id": "chem_inorg_per_001",
+      "subject": "chemistry",
+      "section": "Inorganic Chemistry",
+      "chapter": "periodic-classification",
+      "topic": "electron-gain-enthalpy",
+      "exam": "main",
+      "category": "exception",
+      "difficulty": "easy",
+      "question": "Which NCERT order of **negative electron gain enthalpy** ($|\\Delta_{eg}H|$, magnitude of exothermic energy released) for halogens is correct?",
+      "options": {
+        "A": "$\\text{Cl} > \\text{F} > \\text{Br} > \\text{I}$",
+        "B": "$\\text{F} > \\text{Cl} > \\text{Br} > \\text{I}$",
+        "C": "$\\text{Cl} > \\text{Br} > \\text{F} > \\text{I}$",
+        "D": "$\\text{I} > \\text{Br} > \\text{Cl} > \\text{F}$"
+      },
+      "answer": "A",
+      "concept": "NCERT Periodicity Exception — Halogen Electron Affinity",
+      "explanation": "Fluorine has a smaller $2p$ orbital with stronger inter-electronic repulsion than chlorine's $3p$ orbital, making $\\text{Cl}$ have the most negative $\\Delta_{eg}H$ ($\\text{Cl} > \\text{F} > \\text{Br} > \\text{I}$)."
+    },
+    {
+      "id": "chem_inorg_coord_001",
+      "subject": "chemistry",
+      "section": "Inorganic Chemistry",
+      "chapter": "coordination-compounds",
+      "topic": "crystal-field-theory-and-crystal-field-splitting",
+      "exam": "advanced",
+      "category": "formula",
+      "difficulty": "medium",
+      "question": "What is the exact relationship between tetrahedral crystal field splitting $\\Delta_t$ and octahedral splitting $\\Delta_o$ for the same metal ion and ligands?",
+      "options": {
+        "A": "$\\Delta_t = \\frac{4}{9}\\,\\Delta_o$",
+        "B": "$\\Delta_t = \\frac{9}{4}\\,\\Delta_o$",
+        "C": "$\\Delta_t = \\frac{2}{3}\\,\\Delta_o$",
+        "D": "$\\Delta_t = \\frac{1}{2}\\,\\Delta_o$"
+      },
+      "answer": "A",
+      "concept": "CFT Octahedral vs Tetrahedral Splitting (NCERT)",
+      "explanation": "Because tetrahedral complexes have 4 ligands instead of 6 and none lie directly along orbital axes, NCERT gives $\\Delta_t = \\frac{4}{9}\\Delta_o$."
+    },
+    {
+      "id": "chem_org_goc_001",
+      "subject": "chemistry",
+      "section": "Organic Chemistry",
+      "chapter": "general-organic-chemistry",
+      "topic": "aromaticity-and-huckel-s-rule",
+      "exam": "main",
+      "category": "condition_limit",
+      "difficulty": "easy",
+      "question": "According to Hückel's rule, a cyclic, planar, completely conjugated monocyclic system is **aromatic** if it contains how many $\\pi$ electrons?",
+      "options": {
+        "A": "$4n + 2$ ($n = 0, 1, 2, \\dots$)",
+        "B": "$4n$ ($n = 1, 2, 3, \\dots$)",
+        "C": "$2n + 1$ ($n = 1, 2, 3, \\dots$)",
+        "D": "$2^n$ ($n = 1, 2, 3, \\dots$)"
+      },
+      "answer": "A",
+      "concept": "Hückel's Rule of Aromaticity",
+      "explanation": "Planar, cyclic, fully conjugated systems with $(4n + 2)\\,\\pi$ electrons ($2, 6, 10, \\dots$) are aromatic; $4n\\,\\pi$ planar conjugated rings are antiaromatic."
+    },
+    {
+      "id": "chem_org_ald_001",
+      "subject": "chemistry",
+      "section": "Organic Chemistry",
+      "chapter": "aldehydes-and-ketones",
+      "topic": "oxidation-and-distinguishing-tests-tollens-and-fehling-s",
+      "exam": "main",
+      "category": "ncert_statement",
+      "difficulty": "medium",
+      "question": "Which statement from NCERT Aldehydes & Ketones correctly contrasts **Fehling's solution** with **Tollens' reagent**?",
+      "options": {
+        "A": "Aromatic aldehydes respond to Tollens' reagent, but do NOT reduce Fehling's solution.",
+        "B": "Ketones reduce both Tollens' reagent and Fehling's solution rapidly at room temperature.",
+        "C": "Neither aromatic aldehydes nor aliphatic aldehydes react with Fehling's solution.",
+        "D": "Tollens' reagent gives a brick-red precipitate of $\\text{Cu}_2\\text{O}$ while Fehling's gives a silver mirror."
+      },
+      "answer": "A",
+      "concept": "NCERT — Tollens' vs Fehling's Test",
+      "explanation": "Fehling's reagent is a weaker oxidant than Tollens' reagent and oxidizes aliphatic aldehydes (giving red $\\text{Cu}_2\\text{O}$) but NOT aromatic aldehydes like benzaldehyde."
+    },
+    {
+      "id": "math_alg_quad_001",
+      "subject": "mathematics",
+      "section": "Algebra",
+      "chapter": "quadratic-equations",
+      "topic": "location-of-roots",
+      "exam": "advanced",
+      "category": "condition_limit",
+      "difficulty": "medium",
+      "question": "For $f(x) = ax^2 + bx + c$ ($a > 0$), what are the exact necessary and sufficient conditions for a real number $k$ to lie **strictly between** the two roots of $f(x) = 0$?",
+      "options": {
+        "A": "$a\\cdot f(k) < 0$ (no extra check on $D$ or vertex needed)",
+        "B": "$D > 0$ and $f(k) > 0$",
+        "C": "$f(k) < 0$ and $-\\frac{b}{2a} > k$",
+        "D": "$D \\ge 0$, $f(k) \\le 0$, and $-\\frac{b}{2a} = k$"
+      },
+      "answer": "A",
+      "concept": "Location of Roots — Number Between Two Roots",
+      "explanation": "If $a\\cdot f(k) < 0$, the continuous upward/downward parabola crosses $k$ on opposite side from vertex, automatically forcing $D > 0$ and two distinct roots straddling $k$."
+    },
+    {
+      "id": "math_alg_ser_001",
+      "subject": "mathematics",
+      "section": "Algebra",
+      "chapter": "sequences-and-series",
+      "topic": "sums-of-squares-and-cubes-of-the-first-n-natural-numbers",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "easy",
+      "question": "What is the sum of the cubes of the first $n$ natural numbers, $\\sum_{k=1}^{n} k^3$?",
+      "options": {
+        "A": "$\\left[\\frac{n(n + 1)}{2}\\right]^2$",
+        "B": "$\\frac{n(n + 1)(2n + 1)}{6}$",
+        "C": "$\\frac{n^2(n + 1)^2}{2}$",
+        "D": "$\\frac{n(n + 1)(n + 2)}{3}$"
+      },
+      "answer": "A",
+      "concept": "Sum of Cubes of First n Natural Numbers",
+      "explanation": "$\\sum_{k=1}^n k^3 = \\left(\\sum_{k=1}^n k\\right)^2 = \\left[\\frac{n(n+1)}{2}\\right]^2$, while $\\sum k^2 = \\frac{n(n+1)(2n+1)}{6}$."
+    },
+    {
+      "id": "math_calc_lim_001",
+      "subject": "mathematics",
+      "section": "Calculus",
+      "chapter": "limits-continuity-differentiability",
+      "topic": "limits-of-functions-and-standard-limits",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "medium",
+      "question": "For a $1^\\infty$ indeterminate limit where $f(x) \\to 1$ and $g(x) \\to \\infty$ as $x \\to a$, $\\lim_{x \\to a} [f(x)]^{g(x)}$ equals:",
+      "options": {
+        "A": "$e^{\\lim_{x \\to a} (f(x) - 1)g(x)}$",
+        "B": "$e^{\\lim_{x \\to a} f(x)g(x)}$",
+        "C": "$e^{\\lim_{x \\to a} \\frac{f(x) - 1}{g(x)}}$",
+        "D": "$1 + \\lim_{x \\to a} (f(x) - 1)g(x)$"
+      },
+      "answer": "A",
+      "concept": "Standard $1^\\infty$ Indeterminate Limit Form",
+      "explanation": "Writing $[f(x)]^{g(x)} = e^{g(x)\\ln(1 + (f(x)-1))}$ and using $\\ln(1+u) \\sim u$ as $u \\to 0$ yields $e^{\\lim (f(x) - 1)g(x)}$."
+    },
+    {
+      "id": "math_calc_def_001",
+      "subject": "mathematics",
+      "section": "Calculus",
+      "chapter": "definite-integration",
+      "topic": "fundamental-theorem-of-calculus",
+      "exam": "advanced",
+      "category": "formula",
+      "difficulty": "medium",
+      "question": "By Newton–Leibniz differentiation under the integral sign, $\\frac{d}{dx}\\int_{g(x)}^{h(x)} f(t)\\,dt$ equals:",
+      "options": {
+        "A": "$f(h(x))\\,h'(x) - f(g(x))\\,g'(x)$",
+        "B": "$f(h(x)) - f(g(x))$",
+        "C": "$f'(h(x))\\,h'(x) - f'(g(x))\\,g'(x)$",
+        "D": "$f(h'(x)) - f(g'(x))$"
+      },
+      "answer": "A",
+      "concept": "Newton–Leibniz Rule for Variable Limits",
+      "explanation": "Provided $f$ is continuous and $g, h$ are differentiable, $\\frac{d}{dx}\\int_{g(x)}^{h(x)} f(t)\\,dt = f(h(x))h'(x) - f(g(x))g'(x)$."
+    },
+    {
+      "id": "math_coord_cir_001",
+      "subject": "mathematics",
+      "section": "Coordinate Geometry",
+      "chapter": "circles",
+      "topic": "circles-through-the-intersection-of-two-circles-or-a-circle-and",
+      "exam": "main",
+      "category": "condition_limit",
+      "difficulty": "medium",
+      "question": "What is the condition for two circles $x^2+y^2+2g_1x+2f_1y+c_1=0$ and $x^2+y^2+2g_2x+2f_2y+c_2=0$ to intersect **orthogonally**?",
+      "options": {
+        "A": "$2(g_1 g_2 + f_1 f_2) = c_1 + c_2$",
+        "B": "$g_1 g_2 + f_1 f_2 = c_1 + c_2$",
+        "C": "$2(g_1 g_2 + f_1 f_2) = c_1 c_2$",
+        "D": "$g_1 f_2 - g_2 f_1 = c_1 - c_2$"
+      },
+      "answer": "A",
+      "concept": "Orthogonality Condition of Two Circles",
+      "explanation": "Orthogonal intersection means $d^2 = r_1^2 + r_2^2$, simplifying to $2(g_1 g_2 + f_1 f_2) = c_1 + c_2$."
+    },
+    {
+      "id": "math_vec_3d_001",
+      "subject": "mathematics",
+      "section": "Vectors and 3D Geometry",
+      "chapter": "three-dimensional-geometry",
+      "topic": "skew-lines-and-shortest-distance",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "medium",
+      "question": "What is the shortest distance $d$ between two skew lines $\\vec{r} = \\vec{a}_1 + \\lambda \\vec{b}_1$ and $\\vec{r} = \\vec{a}_2 + \\mu \\vec{b}_2$?",
+      "options": {
+        "A": "$\\left|\\frac{(\\vec{a}_2 - \\vec{a}_1)\\cdot(\\vec{b}_1 \\times \\vec{b}_2)}{|\\vec{b}_1 \\times \\vec{b}_2|}\\right|$",
+        "B": "$\\left|\\frac{(\\vec{a}_2 - \\vec{a}_1)\\times(\\vec{b}_1 \\times \\vec{b}_2)}{|\\vec{b}_1 \\cdot \\vec{b}_2|}\\right|$",
+        "C": "$\\left|\\frac{(\\vec{a}_2 + \\vec{a}_1)\\cdot(\\vec{b}_1 \\times \\vec{b}_2)}{|\\vec{b}_1||\\vec{b}_2|}\\right|$",
+        "D": "$\\left|\\frac{(\\vec{b}_1 \\times \\vec{b}_2)}{|\\vec{a}_2 - \\vec{a}_1|}\\right|$"
+      },
+      "answer": "A",
+      "concept": "Shortest Distance Between Two Skew Lines",
+      "explanation": "Projecting $\\vec{a}_2 - \\vec{a}_1$ onto the common normal unit vector $\\frac{\\vec{b}_1\\times\\vec{b}_2}{|\\vec{b}_1\\times\\vec{b}_2|}$ gives $d = \\left|\\frac{(\\vec{a}_2 - \\vec{a}_1)\\cdot(\\vec{b}_1\\times\\vec{b}_2)}{|\\vec{b}_1\\times\\vec{b}_2|}\\right|$ ($\\vec{b}_1\\times\\vec{b}_2 \\ne \\vec{0}$)."
+    },
+    {
+      "id": "math_prob_001",
+      "subject": "mathematics",
+      "section": "Statistics and Probability",
+      "chapter": "probability",
+      "topic": "total-probability-and-bayes-theorem",
+      "exam": "main",
+      "category": "formula",
+      "difficulty": "easy",
+      "question": "If $\\{E_1, \\dots, E_n\\}$ partition the sample space with $P(E_i) > 0$, Bayes' theorem expresses $P(E_k \\mid A)$ as:",
+      "options": {
+        "A": "$\\frac{P(E_k)P(A\\mid E_k)}{\\sum_{i=1}^{n} P(E_i)P(A\\mid E_i)}$",
+        "B": "$\\frac{P(E_k)P(E_k\\mid A)}{\\sum_{i=1}^{n} P(E_i)P(A\\mid E_i)}$",
+        "C": "$\\frac{P(A\\mid E_k)}{\\sum_{i=1}^{n} P(A\\mid E_i)}$",
+        "D": "$P(E_k)P(A\\mid E_k)$"
+      },
+      "answer": "A",
+      "concept": "Bayes' Theorem and Law of Total Probability",
+      "explanation": "$P(E_k\\mid A) = \\frac{P(E_k\\cap A)}{P(A)} = \\frac{P(E_k)P(A\\mid E_k)}{\\sum_{i=1}^n P(E_i)P(A\\mid E_i)}$ (for $P(A) > 0$)."
+    },
+    {
+      "id": "math_trig_001",
+      "subject": "mathematics",
+      "section": "Trigonometry",
+      "chapter": "inverse-trigonometric-functions",
+      "topic": "properties-of-inverse-trigonometric-functions",
+      "exam": "advanced",
+      "category": "condition_limit",
+      "difficulty": "medium",
+      "question": "For real $x > 0, y > 0$ with **$xy > 1$**, what is the exact principal-value identity for $\\tan^{-1}x + \\tan^{-1}y$?",
+      "options": {
+        "A": "$\\pi + \\tan^{-1}\\left(\\frac{x + y}{1 - xy}\\right)$",
+        "B": "$\\tan^{-1}\\left(\\frac{x + y}{1 - xy}\\right)$",
+        "C": "$-\\pi + \\tan^{-1}\\left(\\frac{x + y}{1 - xy}\\right)$",
+        "D": "$\\frac{\\pi}{2} + \\tan^{-1}\\left(\\frac{x + y}{1 - xy}\\right)$"
+      },
+      "answer": "A",
+      "concept": "ITF Sum Formula Branch Cut ($xy > 1$)",
+      "explanation": "When $x, y > 0$ and $xy > 1$, $\\tan^{-1}x + \\tan^{-1}y \\in (\\pi/2, \\pi)$ while $\\frac{x+y}{1-xy} < 0$, so adding $\\pi$ shifts the principal branch to $\\pi + \\tan^{-1}\\left(\\frac{x+y}{1-xy}\\right)$."
+    }
+  ]
+}

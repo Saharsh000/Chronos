@@ -220,3 +220,46 @@ class TriviaApiTests(WebCase):
         self.assertEqual(lb["rows"][1]["tier"], "Kota Backbencher"); self.assertEqual(lb["you"]["rank"], 1)
         st, ca = await self.get("/api/trivia/cache")
         self.assertEqual((st, ca["total"]), (200, 0))
+        self.assertIn("formula_bank", ca)
+        self.assertGreater(ca["formula_bank"]["total"], 0)
+
+    async def test_formula_edition_unit_chapter_exam_and_grading(self):
+        st, syl = await self.get("/api/trivia/syllabus")
+        self.assertEqual(st, 200)
+        self.assertGreater(syl["formula_stats"]["total"], 0)
+
+        # Invalid section / mode / exam rejected cleanly
+        st_bad, e_sec = await self.post("/api/trivia/question", {"mode": "formula", "subject": "physics", "section": "Nonexistent Unit"})
+        self.assertEqual((st_bad, e_sec["code"]), (404, "bad_section"))
+        st_mode, e_mode = await self.post("/api/trivia/question", {"mode": "bogus"})
+        self.assertEqual((st_mode, e_mode["code"]), (400, "bad_mode"))
+
+        # Unit (section) + exam filter serves a local Formula Edition card without calling CJA
+        self.fake.calls.clear()
+        st, q = await self.post("/api/trivia/question", {"mode": "formula", "subject": "physics", "section": "Mechanics", "exam": "advanced"})
+        self.assertEqual(st, 200)
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(q["subject"]["id"], "physics")
+        self.assertEqual(q["chapter"]["section"], "Mechanics")
+        self.assertEqual(q["exam"]["id"], "advanced")
+        self.assertNotIn("answer", q)
+
+        # Grade against registered local answer key (skipping CJA completely)
+        from services import formula_bank
+        rec = formula_bank.get_answer_record(str(q["token"]))
+        self.assertIsNone(rec)  # answer key is keyed by qid, not web token
+        # Look up the live session's qid via SESSIONS to assert both right and skip paths
+        qid = api_trivia.SESSIONS[q["token"]]["q"]["id"]
+        correct_key = formula_bank.get_answer_record(qid)["answer"]["display"]
+        st_ans, res = await self.post("/api/trivia/answer", {"token": q["token"], "answer": correct_key})
+        self.assertEqual((st_ans, res["correct"], res["marks"]), (200, True, 4))
+        self.assertEqual(self.fake.calls, [])
+
+        # Skip reveals local formula answer cleanly
+        api_trivia._LOCAL_COOLDOWNS.clear()
+        await self.db.add_coins(UID, GID, 50)
+        st2, q2 = await self.post("/api/trivia/question", {"mode": "formula", "subject": "chemistry", "section": "Physical Chemistry"})
+        self.assertEqual(st2, 200)
+        st_sk, sk = await self.post("/api/trivia/skip", {"token": q2["token"]})
+        self.assertEqual((st_sk, sk["skipped"]), (200, True))
+        self.assertIn(sk["answer"]["display"], ("A", "B", "C", "D"))

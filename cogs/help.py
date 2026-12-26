@@ -136,7 +136,7 @@ def _build_pages(prefix: str) -> list[discord.Embed]:
     pages.append(_page("\U0001F4DA JEE Syllabus & Progress", (
         "\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n"
         "Log your JEE prep progress & grind theory trivia.\n\n"
-        f"`{prefix}trivia [r|p|c|m|lb|me]` \u2014 CJA JEE Theory Trivia (win Chronocoins & marks!)\n"
+        f"`{prefix}trivia [r|p|c|m|unit|chapter|theory|lb|me]` \u2014 JEE Formula Edition & Theory Trivia (win Chronocoins & marks!)\n"
         f"`{prefix}notes` \u2014 Chronotes in-Discord notebook suite (`{prefix}note`)\n"
         f"`{prefix}syllabus [subject] [chapter]` \u2014 browse the JEE Main syllabus (`{prefix}syl`)\n"
         f"`{prefix}chapterdone <subject> <chapter>` \u2014 log a completed chapter\n"

@@ -21,6 +21,7 @@ from typing import Any, Optional
 import config
 from cogs.trivia import TRIVIA_RANKS, get_trivia_tier
 from services import cja as cja_mod
+from services import formula_bank
 from services.cja import CJAError, cja_client
 
 from . import trivia_fmt as fmt
@@ -175,7 +176,8 @@ async def syllabus(c: Ctx):
         subjects.append({"id": s["id"], "name": s["name"], "sections": sections, "chapters": [
             {"id": ch["id"], "name": ch["name"], "section": ch.get("section", "General"), "exams": ch.get("exams", []), "aliases": ch.get("aliases", []),
              "topics": [{"id": t["id"], "name": t["name"], "exams": t.get("exams", [])} for t in ch.get("topics", [])]} for ch in chs]})
-    return {"subjects": subjects, "stats": syl.get("stats", {}), "skip_cost": SKIP_COST,
+    return {"subjects": subjects, "stats": syl.get("stats", {}), "formula_stats": formula_bank.get_formula_stats(),
+            "skip_cost": SKIP_COST,
             "limits": {"main": config.TRIVIA_MAIN_TIME_LIMIT, "advanced": config.TRIVIA_ADVANCED_TIME_LIMIT, "cooldown": config.TRIVIA_COOLDOWN_SECONDS}}
 
 
@@ -215,7 +217,8 @@ async def cache(c: Ctx):
     st = await c.db.get_cache_stats()
     bot = _bot(c)
     gen = bot.get_cog("QuestionCache") if bot is not None else None
-    out = {"total": st["total"], "by_subject": st["by_subject"], "chapters": st["distinct_chapters"], "topics": st["distinct_topics"], "pregen": None}
+    out = {"total": st["total"], "by_subject": st["by_subject"], "chapters": st["distinct_chapters"], "topics": st["distinct_topics"],
+           "pregen": None, "formula_bank": formula_bank.get_formula_stats()}
     if gen is not None:
         out["pregen"] = {"wave": getattr(gen, "current_wave", None), "paused": bool(getattr(gen, "is_paused", False)),
                          "reason": getattr(gen, "pause_reason", None), "fetched": getattr(gen, "total_fetched", None)}
@@ -225,34 +228,67 @@ async def cache(c: Ctx):
 # ---------------------------------------------------------------------- #
 # Playing
 # ---------------------------------------------------------------------- #
-def resolve_filters(b: dict[str, Any]) -> tuple[Optional[str], Optional[str], Optional[str]]:
+def resolve_filters(b: dict[str, Any]) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str], Optional[str], str]:
     sub = str(b.get("subject") or "").strip().lower() or None
+    sec_raw = str(b.get("section") or "").strip() or None
     ch = str(b.get("chapter") or "").strip().lower() or None
     top = str(b.get("topic") or "").strip().lower() or None
+    exam_raw = str(b.get("exam") or "all").strip().lower()
+    mode = str(b.get("mode") or "theory").strip().lower()
+    if mode not in ("theory", "formula"):
+        raise fail("Pick Formula Edition or Theory mode.", 400, "bad_mode")
+    if exam_raw not in ("all", "main", "advanced", ""):
+        raise fail("Exam filter must be All, JEE Main, or JEE Advanced.", 400, "bad_exam")
+    exam = exam_raw if exam_raw in ("main", "advanced") else None
+
     if sub:
         sub = SUBJECT_ALIASES.get(sub)
         if not sub:
             raise fail("Pick Physics, Chemistry or Mathematics.", 400, "bad_subject")
+
+    sec: Optional[str] = None
+    if sec_raw and sec_raw.lower() != "all":
+        syl = cja_mod.get_syllabus()
+        matched_sub, matched_sec = None, None
+        for s in syl.get("subjects", []):
+            if sub and s["id"].lower() != sub:
+                continue
+            for item in s.get("chapters", []):
+                cand = str(item.get("section") or "").strip()
+                if cand.lower() == sec_raw.lower():
+                    matched_sub = s["id"].lower()
+                    matched_sec = cand
+                    break
+            if matched_sec:
+                break
+        if not matched_sec:
+            raise fail("That unit/section isn't in the JEE syllabus.", 404, "bad_section")
+        sub = sub or matched_sub
+        sec = matched_sec
+
     if ch:
         chapter = cja_mod.get_chapter_by_id(ch)
         if not chapter:
             raise fail("That chapter isn't in the JEE syllabus.", 404, "bad_chapter")
         if sub and chapter.get("subject") not in (None, sub) and str(chapter.get("subject", "")).lower() != sub:
             raise fail("That chapter belongs to a different subject.", 400, "bad_chapter")
+        if sec and str(chapter.get("section", "")).lower() != sec.lower():
+            raise fail("That chapter belongs to a different unit.", 400, "bad_chapter")
         sub = sub or str(chapter.get("subject") or "").lower() or None
+        sec = sec or chapter.get("section")
         if top and top not in {t["id"].lower() for t in chapter.get("topics", [])}:
             raise fail("That topic isn't part of this chapter.", 404, "bad_topic")
         ch = chapter["id"]
     elif top:
         raise fail("Pick a chapter before a topic.", 400, "bad_topic")
-    return sub, ch, top
+    return sub, sec, ch, top, exam, mode
 
 
 @routes.post("/api/trivia/question")
 async def question(c: Ctx):
-    """Start a question: `.trivia r`, a subject/chapter/topic pick, or the "Next question" button."""
+    """Start a question: `.trivia r`, Formula Edition, or a subject/unit/chapter/topic pick."""
     b = await c.body()
-    sub, ch, top = resolve_filters(b)
+    sub, sec, ch, top, exam, mode = resolve_filters(b)
     sweep(c)
     left = cooldown_left(c)
     if left > 0:
@@ -262,29 +298,48 @@ async def question(c: Ctx):
             conclude(c, old)
     cooldowns(c)[c.uid] = time.time()                    # stamped at start and kept if the fetch fails, like the bot
 
-    q, from_cache = None, False
-    try:
-        q = await c.db.pop_cached_question(sub, ch, top)
-        from_cache = q is not None
-    except Exception:
-        log.exception("trivia cache pop failed")
-    if q is None:
+    q, from_cache, formula_answer = None, False, None
+    if mode == "formula":
+        q = formula_bank.get_question(subject=sub, section=sec, chapter=ch, topic=top, exam=exam, user_id=c.uid)
+        if q is None:
+            raise fail(
+                "No Formula Edition questions match that filter yet. Drop formulas into data/formulas/ or pick another unit/chapter.",
+                404,
+                "no_formulas",
+            )
+        formula_answer = formula_bank.get_answer_record(str(q["id"]))
+    else:
+        target_ch = ch
+        if sec and not target_ch and sub:
+            sec_chs = cja_mod.get_chapters_by_section(sub, sec)
+            if sec_chs:
+                target_ch = random.choice(sec_chs)["id"]
         try:
-            q = await cja_client.get_question(sub, ch, top, fast=True, hide_answer=True, embed=True)
-        except CJAError as e:
-            raise cja_error(e)
+            q = await c.db.pop_cached_question(sub, target_ch, top)
+            from_cache = q is not None
         except Exception:
-            log.exception("trivia fetch failed")
-            raise fail("Couldn't load a trivia question right now. Try again in a few seconds.", 503, "unavailable")
+            log.exception("trivia cache pop failed")
+        if q is None:
+            try:
+                q = await cja_client.get_question(sub, target_ch, top, exam=exam, fast=True, hide_answer=True, embed=True)
+            except CJAError as e:
+                raise cja_error(e)
+            except Exception:
+                log.exception("trivia fetch failed")
+                raise fail("Couldn't load a trivia question right now. Try again in a few seconds.", 503, "unavailable")
     if not isinstance(q, dict) or not q.get("id"):
         raise fail("The question service sent something unreadable. Try again.", 502, "bad_response")
     q = {k: v for k, v in q.items() if k not in ("answer", "solution", "explanation", "correct")}    # belt and braces: never forward an answer
 
     limit = time_limit(q)
     token, now = secrets.token_urlsafe(18), time.time()
-    SESSIONS[token] = {"uid": c.uid, "gid": c.gid, "q": q, "started": now, "deadline": now + limit, "answered": False, "concluded": False, "ended_at": 0.0}
+    SESSIONS[token] = {
+        "uid": c.uid, "gid": c.gid, "q": q, "started": now, "deadline": now + limit,
+        "answered": False, "concluded": False, "ended_at": 0.0,
+        "formula_answer": formula_answer,
+    }
     active_games(c, +1)
-    log.info("TRIVIA START  | User %s got %s (%s) in guild %s via web%s", c.uid, q.get("id"), (q.get("type") or {}).get("id"), c.gid, " [cache]" if from_cache else "")
+    log.info("TRIVIA START  | User %s got %s (%s) in guild %s via web%s", c.uid, q.get("id"), mode, c.gid, " [cache]" if from_cache else "")
     return public_question(token, q, now + limit, limit, from_cache)
 
 
@@ -328,6 +383,9 @@ def rewards(q: dict[str, Any], correct: bool) -> tuple[int, int]:
 
 async def reveal(s: dict[str, Any]) -> dict[str, Any]:
     """Fetch the solution without an answer (timeout / skip): no stats change."""
+    if s.get("formula_answer"):
+        res = formula_bank.check_answer(str(s["q"]["id"]), None, answer_record=s["formula_answer"]) or {}
+        return reveal_block(res)
     try:
         res = await cja_client.check_answer(str(s["q"]["id"]), None)
     except Exception:
@@ -337,7 +395,7 @@ async def reveal(s: dict[str, Any]) -> dict[str, Any]:
 
 @routes.post("/api/trivia/answer")
 async def answer(c: Ctx):
-    """Grade an answer (CJA /check), then pay out exactly like the bot's handle_answer."""
+    """Grade an answer (local Formula Edition or CJA /check), then pay out exactly like the bot's handle_answer."""
     b = await c.body()
     s = session_of(c, b)
     q = s["q"]
@@ -348,15 +406,21 @@ async def answer(c: Ctx):
         return {"expired": True, **await reveal(s)}
     wire = clean_answer(q, b.get("answer"))
     s["answered"] = True                                  # claim the attempt before the network call, so double clicks can't double-pay
-    try:
-        res = await cja_client.check_answer(str(q["id"]), wire)
-    except CJAError as e:
-        s["answered"] = False                             # a failed check doesn't burn the attempt
-        raise cja_error(e)
-    except Exception:
-        s["answered"] = False
-        log.exception("trivia check failed")
-        raise fail("Couldn't check your answer. Try again.", 503, "unavailable")
+    if s.get("formula_answer"):
+        res = formula_bank.check_answer(str(q["id"]), wire, answer_record=s["formula_answer"])
+        if res is None:
+            s["answered"] = False
+            raise fail("Couldn't grade this formula question.", 500, "unavailable")
+    else:
+        try:
+            res = await cja_client.check_answer(str(q["id"]), wire)
+        except CJAError as e:
+            s["answered"] = False                             # a failed check doesn't burn the attempt
+            raise cja_error(e)
+        except Exception:
+            s["answered"] = False
+            log.exception("trivia check failed")
+            raise fail("Couldn't check your answer. Try again.", 503, "unavailable")
     correct = bool(res.get("correct", False))
     try:
         marks = int(res.get("marks", 4 if correct else -1))

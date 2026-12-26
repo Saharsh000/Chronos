@@ -12,7 +12,7 @@ const topics = (p, i) => [
   { id: 'jee', title: 'JEE progress, notes and trivia', page: ['/progress', 'Progress'], blurb: 'Log chapters, PYQs and revisions, keep notes, and grind trivia for coins and marks.', cmds: [
     [`syllabus [subject] [chapter]`, 'Browse the syllabus (syl)'], [`chapterdone <subject> <chapter>`, 'Log a chapter'], [`subtopicdone <subject> <chapter> <subtopic>`, 'Log a subtopic'],
     [`bookdone <book>`, 'Log a finished book'], [`pyq <year> [subject]`, 'Log PYQs'], [`revision <number> [subject]`, 'Log a revision pass'], [`progress [@user]`, 'Everything you logged'],
-    [`notes`, 'Chronotes notebook: new, view, pin, delete, search, export (Notes page)'], [`trivia [r|p|c|m|lb|me]`, 'JEE theory trivia (Trivia page)']] },
+    [`notes`, 'Chronotes notebook: new, view, pin, delete, search, export (Notes page)'], [`trivia [r|p|c|m|unit|chapter|theory|lb|me]`, 'Formula Edition & Theory Trivia (Trivia page)']] },
   { id: 'eco', title: 'Chronocoin economy', page: ['/rewards', 'Rewards'], blurb: 'Earn while you study, spend in the shop, and don\'t break your streak.', cmds: [
     [`daily`, 'Daily reward and streak bonuses'], [`dailyperks`, 'Top 3 dawn perks (perks)'], [`work`, 'Quick task for coins and XP (grind)'], [`beg`, 'Scraps, 10 minute cooldown'], [`weekly`, 'Weekly reward plus a Mystery Box'],
     [`balance`, 'Your coins (bal, coins)'], [`shop`, 'Browse items (Shop page)'], [`buy <item> [qty]`, 'Buy something'], [`inventory`, 'What you own (Bag page, inv)'], [`use <item>`, 'Activate a boost'],

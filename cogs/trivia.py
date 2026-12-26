@@ -37,6 +37,7 @@ except ImportError:
         from distexer.renderer.engine import arender_question_card
     except ImportError:
         arender_question_card = None
+from services import formula_bank
 from services.cja import (
     CJAError,
     cja_client,
@@ -355,13 +356,19 @@ class TriviaContinuousControlsView(discord.ui.View):
         chapter: Optional[str],
         topic: Optional[str],
         session_stats: dict[str, int],
+        section: Optional[str] = None,
+        mode: str = "formula",
+        exam: Optional[str] = None,
     ) -> None:
         super().__init__(timeout=180)
         self.bot = bot
         self.ctx = ctx
         self.subject = subject
+        self.section = section
         self.chapter = chapter
         self.topic = topic
+        self.mode = mode
+        self.exam = exam
         self.session_stats = session_stats
         self.message: Optional[discord.Message] = None
         self._build_components()
@@ -412,8 +419,11 @@ class TriviaContinuousControlsView(discord.ui.View):
         await trivia_cog._start_question(
             self.ctx,
             subject=self.subject,
+            section=self.section,
             chapter=self.chapter,
             topic=self.topic,
+            mode=self.mode,
+            exam=self.exam,
             continuous=True,
             session_stats=self.session_stats,
             edit_msg=self.message,
@@ -430,8 +440,11 @@ class TriviaContinuousControlsView(discord.ui.View):
             await trivia_cog._show_chapter_browser(
                 self.ctx,
                 subject=self.subject or "physics",
+                selected_section=self.section,
                 continuous=True,
                 session_stats=self.session_stats,
+                mode=self.mode,
+                exam=self.exam,
                 edit_msg=self.message,
             )
 
@@ -447,6 +460,8 @@ class TriviaContinuousControlsView(discord.ui.View):
                 self.ctx,
                 continuous=True,
                 session_stats=self.session_stats,
+                mode=self.mode,
+                exam=self.exam,
                 edit_msg=self.message,
             )
 
@@ -501,8 +516,11 @@ class TriviaQuestionView(discord.ui.View):
         timeout_seconds: int = 60,
         continuous: bool = False,
         subject: Optional[str] = None,
+        section: Optional[str] = None,
         chapter: Optional[str] = None,
         topic: Optional[str] = None,
+        mode: str = "formula",
+        exam: Optional[str] = None,
         session_stats: Optional[dict[str, int]] = None,
     ) -> None:
         super().__init__(timeout=timeout_seconds)
@@ -515,8 +533,11 @@ class TriviaQuestionView(discord.ui.View):
         self.q_id = question_data["id"]
         self.continuous = continuous
         self.subject = subject
+        self.section = section
         self.chapter = chapter
         self.topic = topic
+        self.mode = mode
+        self.exam = exam
         self.session_stats = session_stats or {"attempted": 0, "correct": 0, "marks": 0, "coins": 0}
         self.answered_users: set[int] = set()
         self.results_summary: list[dict[str, Any]] = []
@@ -648,12 +669,17 @@ class TriviaQuestionView(discord.ui.View):
         await interaction.response.defer(ephemeral=True)
 
         try:
-            check_res = await cja_client.check_answer(self.q_id, answer_val)
+            if formula_bank.is_formula_question(self.q_id):
+                check_res = formula_bank.check_answer(self.q_id, answer_val)
+                if check_res is None:
+                    raise RuntimeError("Formula question answer expired from memory.")
+            else:
+                check_res = await cja_client.check_answer(self.q_id, answer_val)
         except Exception as e:
-            log.error(f"Error checking answer with CJA: {e}", exc_info=True)
+            log.error(f"Error checking answer: {e}", exc_info=True)
             # The answer was never graded, so let them try again.
             self.answered_users.discard(user.id)
-            await interaction.followup.send("⚠️ Error verifying your answer with CJA. Please try again.", ephemeral=True)
+            await interaction.followup.send("⚠️ Error verifying your answer. Please try again.", ephemeral=True)
             return
 
         if self.official_result is None:
@@ -803,7 +829,10 @@ class TriviaQuestionView(discord.ui.View):
         try:
             full_check = self.official_result
             if full_check is None:
-                full_check = await cja_client.check_answer(self.q_id, None)
+                if formula_bank.is_formula_question(self.q_id):
+                    full_check = formula_bank.check_answer(self.q_id, None) or {}
+                else:
+                    full_check = await cja_client.check_answer(self.q_id, None)
             official_ans = full_check.get("answer", {}).get("display") or "Revealed"
             explanation = full_check.get("explanation") or "No explanation available."
             concept = full_check.get("concept") or "JEE Core Concept"
@@ -891,6 +920,9 @@ class TriviaQuestionView(discord.ui.View):
                 chapter=self.chapter,
                 topic=self.topic,
                 session_stats=self.session_stats,
+                section=self.section,
+                mode=self.mode,
+                exam=self.exam,
             )
             controls_view.message = self.message
             try:
@@ -918,16 +950,21 @@ class TriviaHubView(discord.ui.View):
         ctx: commands.Context,
         continuous: bool = False,
         session_stats: Optional[dict[str, int]] = None,
+        mode: str = "formula",
+        exam: Optional[str] = None,
     ) -> None:
         super().__init__(timeout=60)
         self.bot = bot
         self.ctx = ctx
         self.continuous = continuous
         self.session_stats = session_stats or {"attempted": 0, "correct": 0, "marks": 0, "coins": 0}
+        self.mode = mode
+        self.exam = exam
         self.message: Optional[discord.Message] = None
         self._build_components()
 
     def _build_components(self) -> None:
+        self.clear_items()
         # Row 0: Subject Buttons
         phys_btn = discord.ui.Button(
             label="⚛️ Physics (29 Ch)",
@@ -953,9 +990,9 @@ class TriviaHubView(discord.ui.View):
         math_btn.callback = lambda i: self._subject_callback(i, "mathematics")
         self.add_item(math_btn)
 
-        # Row 1: Actions
+        # Row 1: Actions & Stats
         rand_btn = discord.ui.Button(
-            label="🎲 Instant Random Question",
+            label="🎲 Random Formula" if self.mode == "formula" else "🎲 Instant Random Question",
             style=discord.ButtonStyle.secondary,
             row=1,
         )
@@ -978,6 +1015,46 @@ class TriviaHubView(discord.ui.View):
         lb_btn.callback = self._lb_callback
         self.add_item(lb_btn)
 
+        # Row 2: Edition & Exam Mode Toggles
+        mode_lbl = "📐 Edition: Formula (Switch to Theory)" if self.mode == "formula" else "🧠 Edition: Theory CJA (Switch to Formula)"
+        mode_btn = discord.ui.Button(
+            label=mode_lbl,
+            style=discord.ButtonStyle.primary if self.mode == "formula" else discord.ButtonStyle.secondary,
+            row=2,
+        )
+        mode_btn.callback = self._toggle_mode_callback
+        self.add_item(mode_btn)
+
+        exam_lbl = "🎯 Exam: All (Main+Adv)" if not self.exam else f"🎯 Exam: {'JEE Main' if self.exam == 'main' else 'JEE Adv'}"
+        exam_btn = discord.ui.Button(
+            label=exam_lbl,
+            style=discord.ButtonStyle.secondary,
+            row=2,
+        )
+        exam_btn.callback = self._toggle_exam_callback
+        self.add_item(exam_btn)
+
+    async def _toggle_mode_callback(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.ctx.author.id:
+            await interaction.response.send_message("Only the command caller can use this menu.", ephemeral=True)
+            return
+        self.mode = "theory" if self.mode == "formula" else "formula"
+        self._build_components()
+        trivia_cog: Trivia = self.bot.get_cog("Trivia")
+        if trivia_cog:
+            await interaction.response.edit_message(embed=trivia_cog._make_hub_embed(mode=self.mode, exam=self.exam), view=self)
+
+    async def _toggle_exam_callback(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.ctx.author.id:
+            await interaction.response.send_message("Only the command caller can use this menu.", ephemeral=True)
+            return
+        cycle = {None: "main", "main": "advanced", "advanced": None}
+        self.exam = cycle.get(self.exam)
+        self._build_components()
+        trivia_cog: Trivia = self.bot.get_cog("Trivia")
+        if trivia_cog:
+            await interaction.response.edit_message(embed=trivia_cog._make_hub_embed(mode=self.mode, exam=self.exam), view=self)
+
     async def _subject_callback(self, interaction: discord.Interaction, subject: str) -> None:
         if interaction.user.id != self.ctx.author.id:
             await interaction.response.send_message("Only the command caller can use this menu.", ephemeral=True)
@@ -991,6 +1068,8 @@ class TriviaHubView(discord.ui.View):
                 subject=subject,
                 continuous=True,
                 session_stats=self.session_stats,
+                mode=self.mode,
+                exam=self.exam,
                 edit_msg=self.message,
             )
 
@@ -1004,7 +1083,9 @@ class TriviaHubView(discord.ui.View):
             return
         await interaction.response.defer()
         self.stop()
-        await trivia_cog._start_question(self.ctx, continuous=False, edit_msg=self.message)
+        await trivia_cog._start_question(
+            self.ctx, mode=self.mode, exam=self.exam, continuous=False, edit_msg=self.message
+        )
 
     async def _stats_callback(self, interaction: discord.Interaction) -> None:
         trivia_cog: Trivia = self.bot.get_cog("Trivia")
@@ -1028,6 +1109,8 @@ class TriviaChapterBrowserView(discord.ui.View):
         selected_section: Optional[str] = None,
         continuous: bool = True,
         session_stats: Optional[dict[str, int]] = None,
+        mode: str = "formula",
+        exam: Optional[str] = None,
     ) -> None:
         super().__init__(timeout=60)
         self.bot = bot
@@ -1037,6 +1120,8 @@ class TriviaChapterBrowserView(discord.ui.View):
         self.selected_section = selected_section or (self.sections[0] if self.sections else None)
         self.continuous = continuous
         self.session_stats = session_stats or {"attempted": 0, "correct": 0, "marks": 0, "coins": 0}
+        self.mode = mode
+        self.exam = exam
         self.message: Optional[discord.Message] = None
         self._build_components()
 
@@ -1091,7 +1176,7 @@ class TriviaChapterBrowserView(discord.ui.View):
 
         # 3. Action Buttons (Row 2)
         rand_sec_btn = discord.ui.Button(
-            label=f"🎲 Random in {self.selected_section[:18]}",
+            label=f"🎲 Practice Unit: {self.selected_section[:18]}" if self.selected_section else "🎲 Practice Unit",
             style=discord.ButtonStyle.success,
             row=2,
         )
@@ -1124,7 +1209,7 @@ class TriviaChapterBrowserView(discord.ui.View):
             self._build_components()
             trivia_cog: Trivia = self.bot.get_cog("Trivia")
             if trivia_cog:
-                embed = trivia_cog._make_browser_embed(self.subject, self.selected_section)
+                embed = trivia_cog._make_browser_embed(self.subject, self.selected_section, mode=self.mode, exam=self.exam)
                 await interaction.response.edit_message(embed=embed, view=self)
 
     async def _chapter_select_callback(self, interaction: discord.Interaction) -> None:
@@ -1146,6 +1231,8 @@ class TriviaChapterBrowserView(discord.ui.View):
                 ch_data,
                 continuous=self.continuous,
                 session_stats=self.session_stats,
+                mode=self.mode,
+                exam=self.exam,
                 edit_msg=self.message,
             )
 
@@ -1153,11 +1240,9 @@ class TriviaChapterBrowserView(discord.ui.View):
         if interaction.user.id != self.ctx.author.id:
             await interaction.response.send_message("Only the command caller can use this menu.", ephemeral=True)
             return
-        chs = get_chapters_by_section(self.subject, self.selected_section)
-        if not chs:
-            await interaction.response.send_message("No chapters in this section.", ephemeral=True)
+        if not self.selected_section:
+            await interaction.response.send_message("No unit selected.", ephemeral=True)
             return
-        chosen_ch = random.choice(chs)
         trivia_cog: Trivia = self.bot.get_cog("Trivia")
         if not trivia_cog or not trivia_cog._check_cooldown(self.ctx):
             await interaction.response.send_message("⏳ Please wait for your 10-second cooldown.", ephemeral=True)
@@ -1167,7 +1252,9 @@ class TriviaChapterBrowserView(discord.ui.View):
         await trivia_cog._start_question(
             self.ctx,
             subject=self.subject,
-            chapter=chosen_ch["id"],
+            section=self.selected_section,
+            mode=self.mode,
+            exam=self.exam,
             continuous=True,
             session_stats=self.session_stats,
             edit_msg=self.message,
@@ -1186,6 +1273,8 @@ class TriviaChapterBrowserView(discord.ui.View):
         await trivia_cog._start_question(
             self.ctx,
             subject=self.subject,
+            mode=self.mode,
+            exam=self.exam,
             continuous=True,
             session_stats=self.session_stats,
             edit_msg=self.message,
@@ -1203,6 +1292,8 @@ class TriviaChapterBrowserView(discord.ui.View):
                 self.ctx,
                 continuous=self.continuous,
                 session_stats=self.session_stats,
+                mode=self.mode,
+                exam=self.exam,
                 edit_msg=self.message,
             )
 
@@ -1218,6 +1309,8 @@ class TriviaTopicSelectView(discord.ui.View):
         chapter: dict[str, Any],
         continuous: bool = True,
         session_stats: Optional[dict[str, int]] = None,
+        mode: str = "formula",
+        exam: Optional[str] = None,
     ) -> None:
         super().__init__(timeout=60)
         self.bot = bot
@@ -1226,6 +1319,8 @@ class TriviaTopicSelectView(discord.ui.View):
         self.chapter = chapter
         self.continuous = continuous
         self.session_stats = session_stats or {"attempted": 0, "correct": 0, "marks": 0, "coins": 0}
+        self.mode = mode
+        self.exam = exam
         self.selected_topic_id: Optional[str] = None
         self.message: Optional[discord.Message] = None
         self._build_components()
@@ -1302,8 +1397,11 @@ class TriviaTopicSelectView(discord.ui.View):
         await trivia_cog._start_question(
             self.ctx,
             subject=self.subject,
+            section=self.chapter.get("section"),
             chapter=self.chapter["id"],
             topic=self.selected_topic_id,
+            mode=self.mode,
+            exam=self.exam,
             continuous=True,
             session_stats=self.session_stats,
             edit_msg=self.message,
@@ -1323,6 +1421,8 @@ class TriviaTopicSelectView(discord.ui.View):
                 selected_section=self.chapter.get("section"),
                 continuous=self.continuous,
                 session_stats=self.session_stats,
+                mode=self.mode,
+                exam=self.exam,
                 edit_msg=self.message,
             )
 
@@ -1354,22 +1454,34 @@ class Trivia(commands.Cog, name="Trivia"):
         self.user_cooldowns[ctx.author.id] = now
         return True
 
-    @commands.command(name="trivia", aliases=["t", "jeequiz", "quiz"])
+    @commands.command(name="trivia", aliases=["t", "jeequiz", "quiz", "ftrivia"])
     @commands.guild_only()
     async def trivia_cmd(self, ctx: commands.Context, *, arg: Optional[str] = None) -> None:
-        """Play rapid-fire JEE Theory Trivia powered by CJA.
+        """Play rapid-fire JEE Formula Edition & Theory Trivia!
 
         Usage:
-        `,trivia` — Interactive Syllabus Browser Hub (all 89 chapters & 737 topics)
-        `,trivia r` — Quick instant random question across all subjects (single-shot)
-        `,trivia p` — Physics section & chapter practice (29 chapters, continuous practice)
-        `,trivia c` — Chemistry section & chapter practice (34 chapters, continuous practice)
-        `,trivia m` — Mathematics section & chapter practice (26 chapters, continuous practice)
-        `,trivia <chapter>` (e.g. `,trivia oscillations`, `,trivia goc`, `,trivia emi`) — Direct chapter practice
+        `,trivia` — Interactive Formula Edition Hub (choose Subject, Unit/Section, Chapter & Topic)
+        `,trivia f` / `,ftrivia` — Formula Edition Hub
+        `,trivia theory` — Full CJA Theory Trivia Hub
+        `,trivia r` — Quick instant random formula question
+        `,trivia p|c|m` — Physics / Chemistry / Maths unit & chapter browser
+        `,trivia <unit or chapter>` (e.g. `,trivia mechanics`, `,trivia oscillations`, `,trivia goc`) — Direct unit/chapter practice
         `,trivia lb` — Server trivia leaderboard
         `,trivia me` — Your personal trivia statistics
         """
+        invoked = (ctx.invoked_with or "").lower()
         sub = arg.strip().lower() if arg else None
+        mode = "formula"
+
+        if sub and sub.startswith("theory"):
+            mode = "theory"
+            sub = sub[len("theory"):].strip() or None
+        elif sub and (sub == "f" or sub.startswith("formula")):
+            mode = "formula"
+            sub = "" if sub == "f" else sub[len("formula"):].strip()
+            sub = sub or None
+        elif invoked == "ftrivia":
+            mode = "formula"
 
         # 1. Leaderboard command
         if sub in ("lb", "leaderboard", "top"):
@@ -1383,86 +1495,117 @@ class Trivia(commands.Cog, name="Trivia"):
 
         # 3. Main Hub (no arguments or hub/menu)
         if not sub or sub in ("hub", "menu", "all"):
-            await self._show_hub(ctx)
+            await self._show_hub(ctx, mode=mode)
             return
 
         # 4. Instant Random Question (single-shot mode, stops after answer)
         if sub in ("r", "rand", "random"):
             if not self._check_cooldown(ctx):
                 return
-            await self._start_question(ctx, continuous=False)
+            await self._start_question(ctx, mode=mode, continuous=False)
             return
 
         # 5. Subject shortcuts (enters continuous practice mode)
         if sub in ("p", "physics", "phys"):
-            await self._show_chapter_browser(ctx, "physics", continuous=True)
+            await self._show_chapter_browser(ctx, "physics", continuous=True, mode=mode)
             return
         if sub in ("c", "chemistry", "chem"):
-            await self._show_chapter_browser(ctx, "chemistry", continuous=True)
+            await self._show_chapter_browser(ctx, "chemistry", continuous=True, mode=mode)
             return
         if sub in ("m", "mathematics", "math", "maths"):
-            await self._show_chapter_browser(ctx, "mathematics", continuous=True)
+            await self._show_chapter_browser(ctx, "mathematics", continuous=True, mode=mode)
             return
 
-        # 6. Direct Chapter Search! (e.g. ,trivia oscillations, ,trivia goc, ,trivia emi)
+        # 6. Direct Unit/Section Search! (e.g. ,trivia mechanics, ,trivia calculus, ,trivia organic chemistry)
+        for s_obj in get_subjects():
+            for sec_name in get_sections(s_obj["id"]):
+                if sub == sec_name.lower() or (len(sub) >= 4 and sub in sec_name.lower()):
+                    await self._show_chapter_browser(ctx, s_obj["id"], selected_section=sec_name, continuous=True, mode=mode)
+                    return
+
+        # 7. Direct Chapter Search! (e.g. ,trivia oscillations, ,trivia goc, ,trivia emi)
         matched_sub, matched_ch = find_chapter(sub)
         if matched_ch and matched_sub:
-            await self._show_topic_menu(ctx, matched_sub["id"], matched_ch, continuous=True)
+            await self._show_topic_menu(ctx, matched_sub["id"], matched_ch, continuous=True, mode=mode)
             return
 
-        # 7. Fallback to start random question
+        # 8. Fallback to start random question
         if not self._check_cooldown(ctx):
             return
-        await self._start_question(ctx, continuous=False)
+        await self._start_question(ctx, mode=mode, continuous=False)
 
-    def _make_hub_embed(self) -> discord.Embed:
-        embed = embeds.base_embed(
-            title="🧠 Chronos JEE Theory Trivia Hub",
-            description=(
-                "Master JEE Main & JEE Advanced with 100% verified theory trivia questions powered by **CJA**!\n\n"
+    def _make_hub_embed(self, mode: str = "formula", exam: Optional[str] = None) -> discord.Embed:
+        f_stats = formula_bank.get_formula_stats()
+        by_sub = f_stats.get("by_subject", {})
+        exam_txt = "JEE Main & Advanced" if not exam else ("JEE Main only" if exam == "main" else "JEE Advanced only")
+        if mode == "formula":
+            title = "📐 Chronos Formula Edition Trivia Hub"
+            desc = (
+                f"Drill **Formulae, NCERT Statements, Exceptions & Named Reactions** across all 89 chapters!\n\n"
+                f"⚛️ **Physics** — `29 Ch` · `{by_sub.get('physics', 0)}` Formula cards\n"
+                f"🧪 **Chemistry** — `34 Ch` · `{by_sub.get('chemistry', 0)}` Formula & NCERT cards\n"
+                f"📐 **Mathematics** — `26 Ch` · `{by_sub.get('mathematics', 0)}` Formula cards\n\n"
+                f"📦 **Loaded Bank:** `{f_stats.get('total', 0)}` cards ({f_stats.get('chapters', 0)}/89 chapters) · **Scope:** `{exam_txt}`\n"
+                "⚡ Official JEE Marking (`+4` / `-1`) · 💰 Chronocoins & XP\n\n"
+                "👇 *Choose a subject to browse Units/Chapters/Topics, or toggle Edition/Exam below!*"
+            )
+            color = 0x818CF8
+        else:
+            title = "🧠 Chronos JEE Theory Trivia Hub (CJA)"
+            desc = (
+                "Master JEE Main & JEE Advanced with conceptual theory questions powered by **CJA**!\n\n"
                 "⚛️ **Physics** — `29 Chapters` · `260 Topics`\n"
                 "🧪 **Chemistry** — `34 Chapters` · `311 Topics`\n"
                 "📐 **Mathematics** — `26 Chapters` · `166 Topics`\n\n"
-                "⚡ **89 Chapters** & **737 Topics** total · Official JEE Marking (`+4` / `-1`)\n"
-                "💰 Earn Chronocoins & XP · ⏱️ 10-second cooldown between rounds\n\n"
-                "👇 *Click a subject below to enter continuous practice mode, or click Instant Random!*"
-            ),
-            color=0x38BDF8,
-        )
-        embeds.set_footer(embed, "Tip: Use shortcuts like ,trivia oscillations or ,trivia goc directly!")
+                f"⚡ **Scope:** `{exam_txt}` · Official JEE Marking (`+4` / `-1`) · ⏱️ 10-second cooldown\n\n"
+                "👇 *Click a subject below to browse Units & Chapters, or click Random!*"
+            )
+            color = 0x38BDF8
+        embed = embeds.base_embed(title=title, description=desc, color=color)
+        embeds.set_footer(embed, "Tip: Try ,trivia mechanics, ,trivia goc, ,trivia calculus, or ,trivia theory!")
         return embed
 
-    def _make_browser_embed(self, subject: str, selected_section: Optional[str]) -> discord.Embed:
+    def _make_browser_embed(
+        self, subject: str, selected_section: Optional[str], mode: str = "formula", exam: Optional[str] = None
+    ) -> discord.Embed:
         emoji = SUBJECT_EMOJIS.get(subject, "📚")
         color = SUBJECT_COLORS.get(subject, 0x38BDF8)
         sub_data = get_subject_data(subject) or {}
         all_chs = sub_data.get("chapters", [])
         total_topics = sum(len(c.get("topics", [])) for c in all_chs)
+        f_stats = formula_bank.get_formula_stats()
+        ch_counts = f_stats.get("by_chapter", {})
 
         chs_in_sec = get_chapters_by_section(subject, selected_section)
         ch_list_lines = []
         for i, ch in enumerate(chs_in_sec, 1):
-            ch_list_lines.append(f"`{i:02d}.` **{ch['name']}** *({len(ch.get('topics', []))} topics)*")
+            extra = f" · `{ch_counts.get(ch['id'], 0)} formulas`" if mode == "formula" else f" *({len(ch.get('topics', []))} topics)*"
+            ch_list_lines.append(f"`{i:02d}.` **{ch['name']}**{extra}")
         ch_preview = "\n".join(ch_list_lines) if ch_list_lines else "No chapters found."
 
+        mode_tag = "Formula Edition" if mode == "formula" else "Theory (CJA)"
+        exam_tag = "Main + Adv" if not exam else ("Main" if exam == "main" else "Advanced")
         embed = embeds.base_embed(
-            title=f"{emoji} {subject.capitalize()} Syllabus Browser",
+            title=f"{emoji} {subject.capitalize()} Unit & Chapter Browser · {mode_tag}",
             description=(
-                f"**{len(all_chs)} Chapters** · **{total_topics} Topics** in {subject.capitalize()}.\n\n"
-                f"📂 **Active Section:** `{selected_section}`\n"
+                f"**{len(all_chs)} Chapters** · **{total_topics} Topics** · **Exam:** `{exam_tag}`\n\n"
+                f"📂 **Active Unit:** `{selected_section}`\n"
                 f"{ch_preview}\n\n"
-                f"👇 *Pick a chapter from the dropdown below to select topics or start!*"
+                f"👇 *Pick a chapter, or click **Practice Unit** to drill all chapters in `{selected_section}`!*"
             ),
             color=color,
         )
-        embeds.set_footer(embed, "Practice Mode · Continuous trivia with Next Question controls")
+        embeds.set_footer(embed, f"{mode_tag} · Continuous practice with Next Question controls")
         return embed
 
-    def _make_topic_embed(self, subject: str, chapter: dict[str, Any]) -> discord.Embed:
+    def _make_topic_embed(
+        self, subject: str, chapter: dict[str, Any], mode: str = "formula", exam: Optional[str] = None
+    ) -> discord.Embed:
         emoji = SUBJECT_EMOJIS.get(subject, "📚")
         color = SUBJECT_COLORS.get(subject, 0x38BDF8)
         topics = chapter.get("topics", [])
         exams_str = " · ".join(e.upper() for e in chapter.get("exams", ["main", "advanced"]))
+        fcnt = formula_bank.get_formula_stats().get("by_chapter", {}).get(chapter["id"], 0)
 
         topic_preview_lines = []
         for i, t in enumerate(topics[:8], 1):
@@ -1471,18 +1614,19 @@ class Trivia(commands.Cog, name="Trivia"):
             topic_preview_lines.append(f"• *...and {len(topics) - 8} more topics in dropdown below*")
 
         topic_text = "\n".join(topic_preview_lines) if topic_preview_lines else "Full chapter coverage."
+        mode_line = f" · **Formula Cards:** `{fcnt}`" if mode == "formula" else ""
 
         embed = embeds.base_embed(
             title=f"{emoji} {chapter['name']} · {chapter.get('section', '')}",
             description=(
-                f"**Subject:** {subject.capitalize()} · **Exams:** `{exams_str}`\n"
+                f"**Subject:** {subject.capitalize()} · **Exams:** `{exams_str}`{mode_line}\n"
                 f"**Official Topics Covered ({len(topics)} total):**\n"
                 f"{topic_text}\n\n"
                 f"🎯 *Select a specific topic from the dropdown below, or click **Start Chapter Practice** to begin!*"
             ),
             color=color,
         )
-        embeds.set_footer(embed, "100% JEE Theory Trivia · Continuous Practice Mode Enabled")
+        embeds.set_footer(embed, f"{'Formula Edition' if mode == 'formula' else 'Theory Trivia'} · Continuous Practice Mode")
         return embed
 
     async def _show_hub(
@@ -1490,11 +1634,13 @@ class Trivia(commands.Cog, name="Trivia"):
         ctx: commands.Context,
         continuous: bool = False,
         session_stats: Optional[dict[str, int]] = None,
+        mode: str = "formula",
+        exam: Optional[str] = None,
         edit_msg: Optional[discord.Message] = None,
     ) -> None:
         """Display the main interactive syllabus hub."""
-        embed = self._make_hub_embed()
-        view = TriviaHubView(self.bot, ctx, continuous=continuous, session_stats=session_stats)
+        embed = self._make_hub_embed(mode=mode, exam=exam)
+        view = TriviaHubView(self.bot, ctx, continuous=continuous, session_stats=session_stats, mode=mode, exam=exam)
         if edit_msg:
             try:
                 await edit_msg.edit(embed=embed, view=view)
@@ -1512,9 +1658,11 @@ class Trivia(commands.Cog, name="Trivia"):
         selected_section: Optional[str] = None,
         continuous: bool = True,
         session_stats: Optional[dict[str, int]] = None,
+        mode: str = "formula",
+        exam: Optional[str] = None,
         edit_msg: Optional[discord.Message] = None,
     ) -> None:
-        """Display the section and chapter browser for a subject."""
+        """Display the section/unit and chapter browser for a subject."""
         view = TriviaChapterBrowserView(
             self.bot,
             ctx,
@@ -1522,8 +1670,10 @@ class Trivia(commands.Cog, name="Trivia"):
             selected_section,
             continuous=continuous,
             session_stats=session_stats,
+            mode=mode,
+            exam=exam,
         )
-        embed = self._make_browser_embed(subject, view.selected_section)
+        embed = self._make_browser_embed(subject, view.selected_section, mode=mode, exam=exam)
         if edit_msg:
             try:
                 await edit_msg.edit(embed=embed, view=view)
@@ -1541,10 +1691,12 @@ class Trivia(commands.Cog, name="Trivia"):
         chapter: dict[str, Any],
         continuous: bool = True,
         session_stats: Optional[dict[str, int]] = None,
+        mode: str = "formula",
+        exam: Optional[str] = None,
         edit_msg: Optional[discord.Message] = None,
     ) -> None:
         """Display chapter details and topic selector."""
-        embed = self._make_topic_embed(subject, chapter)
+        embed = self._make_topic_embed(subject, chapter, mode=mode, exam=exam)
         view = TriviaTopicSelectView(
             self.bot,
             ctx,
@@ -1552,6 +1704,8 @@ class Trivia(commands.Cog, name="Trivia"):
             chapter,
             continuous=continuous,
             session_stats=session_stats,
+            mode=mode,
+            exam=exam,
         )
         if edit_msg:
             try:
@@ -1567,18 +1721,23 @@ class Trivia(commands.Cog, name="Trivia"):
         self,
         ctx: commands.Context,
         subject: Optional[str] = None,
+        section: Optional[str] = None,
         chapter: Optional[str] = None,
         topic: Optional[str] = None,
+        mode: str = "formula",
+        exam: Optional[str] = None,
         continuous: bool = False,
         session_stats: Optional[dict[str, int]] = None,
         edit_msg: Optional[discord.Message] = None,
     ) -> None:
-        """Fetch question from CJA and render the interactive question embed."""
-        loading_embed = embeds.base_embed(
-            title="🧠 Loading JEE Theory Question...",
-            description="Fetching an official theory question from the Chronos JEE API...",
-            color=embeds.COLOR_INFO,
+        """Fetch question (Formula Edition local bank or CJA Theory) and render the interactive question embed."""
+        title_load = "📐 Loading Formula Question..." if mode == "formula" else "🧠 Loading JEE Theory Question..."
+        desc_load = (
+            "Pulling a formula / NCERT statement card from your JEE database..."
+            if mode == "formula"
+            else "Fetching an official theory question from the Chronos JEE API..."
         )
+        loading_embed = embeds.base_embed(title=title_load, description=desc_load, color=embeds.COLOR_INFO)
 
         if edit_msg:
             try:
@@ -1589,40 +1748,65 @@ class Trivia(commands.Cog, name="Trivia"):
         else:
             msg = await ctx.send(embed=loading_embed)
 
-        # 1. Try to serve instantly from pre-generated question cache
         q_data: Optional[dict[str, Any]] = None
-        try:
-            q_data = await self.db.pop_cached_question(
+        if mode == "formula":
+            q_data = formula_bank.get_question(
                 subject=subject,
+                section=section,
                 chapter=chapter,
                 topic=topic,
+                exam=exam,
+                user_id=ctx.author.id,
             )
-            if q_data:
-                log.info(f"Served question {q_data.get('id')} from pre-generator cache ({subject=}, {chapter=}, {topic=})")
-        except Exception as e:
-            log.warning(f"Error popping question from cache: {e}")
-
-        # 2. Fall back to live CJA request on cache miss
-        if not q_data:
+            if q_data is None:
+                where = topic or chapter or section or subject or "all subjects"
+                await msg.edit(embed=embeds.warning_embed(
+                    "📐 No Formula Cards Loaded Yet",
+                    f"No Formula Edition questions are loaded for `{where}` yet.\n\n"
+                    f"• Add JSON files to `data/formulas/` to populate all 89 chapters.\n"
+                    f"• Or run `{ctx.prefix}trivia theory` to play CJA conceptual trivia right now!",
+                ))
+                return
+        else:
+            target_ch = chapter
+            if section and not target_ch and subject:
+                sec_chs = get_chapters_by_section(subject, section)
+                if sec_chs:
+                    target_ch = random.choice(sec_chs)["id"]
+            # 1. Try to serve instantly from pre-generated question cache
             try:
-                q_data = await cja_client.get_question(
+                q_data = await self.db.pop_cached_question(
                     subject=subject,
-                    chapter=chapter,
+                    chapter=target_ch,
                     topic=topic,
-                    fast=True,
-                    hide_answer=True,
-                    embed=True,
                 )
-            except CJAError as e:
-                err_text = f"**CJA Error ({e.code})**: {e.message}"
-                if e.suggestions:
-                    err_text += f"\nSuggestions: {', '.join(e.suggestions)}"
-                await msg.edit(embed=embeds.error_embed(err_text))
-                return
+                if q_data:
+                    log.info(f"Served question {q_data.get('id')} from pre-generator cache ({subject=}, {target_ch=}, {topic=})")
             except Exception as e:
-                log.error(f"Unexpected error in trivia start: {e}", exc_info=True)
-                await msg.edit(embed=embeds.error_embed("Could not load a trivia question at this moment. Please try again!"))
-                return
+                log.warning(f"Error popping question from cache: {e}")
+
+            # 2. Fall back to live CJA request on cache miss
+            if not q_data:
+                try:
+                    q_data = await cja_client.get_question(
+                        subject=subject,
+                        chapter=target_ch,
+                        topic=topic,
+                        exam=exam,
+                        fast=True,
+                        hide_answer=True,
+                        embed=True,
+                    )
+                except CJAError as e:
+                    err_text = f"**CJA Error ({e.code})**: {e.message}"
+                    if e.suggestions:
+                        err_text += f"\nSuggestions: {', '.join(e.suggestions)}"
+                    await msg.edit(embed=embeds.error_embed(err_text))
+                    return
+                except Exception as e:
+                    log.error(f"Unexpected error in trivia start: {e}", exc_info=True)
+                    await msg.edit(embed=embeds.error_embed("Could not load a trivia question at this moment. Please try again!"))
+                    return
 
         # Build Question Embed
         subj_info = q_data.get("subject", {})
@@ -1741,8 +1925,11 @@ class Trivia(commands.Cog, name="Trivia"):
             timeout_seconds=timeout_sec,
             continuous=continuous,
             subject=subject,
-            chapter=chapter or q_data.get("chapter", {}).get("id"),
+            section=section,
+            chapter=chapter or (None if section else q_data.get("chapter", {}).get("id")),
             topic=topic,
+            mode=mode,
+            exam=exam,
             session_stats=session_stats,
         )
 

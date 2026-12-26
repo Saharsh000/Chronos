@@ -13,6 +13,7 @@ export default async function trivia(root, ctx) {
   loadCss('/static/views/economy.css'); loadCss('/static/views/trivia.css');
   let syl = null, me = null, tab = ['stats', 'leaderboard', 'vault'].includes(ctx.params?.mode) ? ctx.params.mode : 'play';
   let screen = 'hub', browse = null, filter = null, session = newSession(), cdUntil = 0, search = '';
+  let edition = 'formula', exam = 'all';
   const head = h('div'), body = h('div', { class: 'tz' });
   mount(root, head, body); mount(body, loadingPage(3));
   const cooldownLeft = () => Math.max(0, cdUntil - Date.now() / 1000);
@@ -33,15 +34,15 @@ export default async function trivia(root, ctx) {
     if (left > 0.3 && screen !== 'hub') { toast(`Next question unlocks in ${Math.ceil(left)}s.`, { kind: '', title: 'Cooling down' }); }
     btn?.classList.add('busy');
     try {
-      const q = await post('/api/trivia/question', { subject: f.subject, chapter: f.chapter, topic: f.topic });
-      filter = f; cdUntil = Date.now() / 1000 + syl.limits.cooldown;
+      const q = await post('/api/trivia/question', { subject: f.subject, section: f.section, chapter: f.chapter, topic: f.topic, exam: f.exam || exam, mode: f.mode || edition });
+      filter = { ...f, mode: f.mode || edition, exam: f.exam || exam }; cdUntil = Date.now() / 1000 + syl.limits.cooldown;
       screen = 'arena'; paint(q);
     } catch (e) {
       if (e.code === 'cooldown') { cdUntil = Date.now() / 1000 + (e.data?.retry_after || 5); toast(`Give it ${Math.ceil(e.data?.retry_after || 5)} more seconds.`, { title: 'Slow down a little' }); }
       else toast(e.data?.suggestions?.length ? `${e.message} Try: ${e.data.suggestions.slice(0, 3).join(', ')}.` : e.message, { kind: 'bad', title: 'No question yet' });
     } finally { btn?.classList.remove('busy'); }
   }
-  const labelOf = (f) => (f.topic ? 'this topic' : f.chapter ? chapterOf(f.chapter)?.name : f.subject ? subject(f.subject)?.name : 'random questions');
+  const labelOf = (f) => (f.topic ? 'this topic' : f.chapter ? chapterOf(f.chapter)?.name : f.section ? `${f.section} (${subject(f.subject)?.name || ''})` : f.subject ? subject(f.subject)?.name : (f.mode === 'formula' ? 'random formulas' : 'random questions'));
 
   // ------------------------------------------------------------ paint
   function paint(q) {
@@ -72,15 +73,33 @@ export default async function trivia(root, ctx) {
     const results = h('div', { class: 'tz-results' });
     const input = h('input', { class: 'input', type: 'search', placeholder: 'Search any chapter or topic, e.g. rotational, hybridisation, conics', 'aria-label': 'Search chapters and topics', value: search });
     input.addEventListener('input', () => { search = input.value; paintResults(results); });
+    const fs = syl.formula_stats || { total: 0, by_subject: {}, by_section: {}, by_chapter: {}, chapters: 0 };
+    const modeChips = chips([
+      { id: 'formula', label: `Formula Edition (${num(fs.total)} cards)` },
+      { id: 'theory', label: 'Full Theory (CJA)' },
+    ], edition, (id) => { edition = id; paintTab(); });
+    const examChips = chips([
+      { id: 'all', label: 'All (Main + Adv)' },
+      { id: 'main', label: 'JEE Main' },
+      { id: 'advanced', label: 'JEE Advanced' },
+    ], exam, (id) => { exam = id; });
     mount(box, rankCard(),
+      h('div', { class: 'panel stack', style: { gap: '10px', padding: '14px 16px' } },
+        h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' } },
+          modeChips, examChips),
+        h('span', { class: 'faint', style: { fontSize: '.86rem' } },
+          edition === 'formula'
+            ? `Formulas, NCERT statements, exceptions & named reactions across ${fs.chapters || 0}/89 chapters.`
+            : 'Full conceptual JEE trivia powered by CJA + local vault.')),
       h('div', { class: 'tz-quick' },
-        h('button', { class: 'btn primary lg', type: 'button', onClick: (e) => start({}, e.currentTarget) }, ico('atom', 20), 'Random question'),
-        h('span', { class: 'faint' }, 'Any subject, any chapter. Skips cost 15 Chronocoins.')),
+        h('button', { class: 'btn primary lg', type: 'button', onClick: (e) => start({}, e.currentTarget) }, ico('atom', 20), edition === 'formula' ? 'Random formula' : 'Random question'),
+        h('span', { class: 'faint' }, 'Any subject, any unit/chapter. Skips cost 15 Chronocoins.')),
       h('div', { class: 'tz-subjects' }, syl.subjects.map((s) => h('article', { class: 'tz-sub', style: { '--sc': `var(--${subKey(s.id)})` } },
-        ico(SUB_ICON[s.id], 48), h('h3', s.name), h('p', SUB_BLURB[s.id]), h('span', { class: 'faint' }, `${s.chapters.length} chapters, ${s.chapters.reduce((n, c) => n + c.topics.length, 0)} topics`),
+        ico(SUB_ICON[s.id], 48), h('h3', s.name), h('p', SUB_BLURB[s.id]),
+        h('span', { class: 'faint' }, `${s.chapters.length} chapters, ${s.chapters.reduce((n, c) => n + c.topics.length, 0)} topics${edition === 'formula' ? ` · ${num(fs.by_subject?.[s.id] || 0)} formulas` : ''}`),
         h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onClick: (e) => start({ subject: s.id }, e.currentTarget) }, `Random ${s.name}`),
-          h('button', { class: 'btn', type: 'button', onClick: () => { browse = { id: s.id, section: 'all' }; paintTab(); } }, 'Browse chapters'))))),
-      h('section', { class: 'tz-find' }, h('h3', 'Find a chapter or topic'), input, results));
+          h('button', { class: 'btn', type: 'button', onClick: () => { browse = { id: s.id, section: 'all' }; paintTab(); } }, 'Browse units & chapters'))))),
+      h('section', { class: 'tz-find' }, h('h3', 'Find a unit, chapter or topic'), input, results));
     paintResults(results);
   }
   function paintResults(box) {
@@ -102,16 +121,34 @@ export default async function trivia(root, ctx) {
   // ---- subject browser
   function paintBrowse(box) {
     const s = subject(browse.id), sc = `var(--${subKey(s.id)})`;
+    const fs = syl.formula_stats || { by_section: {}, by_chapter: {} };
     const list = h('div', { class: 'tz-chapters' });
-    const paintList = () => mount(list, s.chapters.filter((c) => browse.section === 'all' || c.section === browse.section).map((c) => h('article', { class: 'tz-chap' },
-      h('div', h('b', c.name), h('span', { class: 'faint' }, `${c.topics.length} topics`)),
-      h('div', { class: 'tags' }, (c.exams || []).map((x) => h('span', { class: 'tag' }, x === 'advanced' ? 'Advanced' : 'Main'))),
-      h('div', { class: 'row' }, h('button', { class: 'btn sm primary', type: 'button', onClick: (e) => start({ subject: s.id, chapter: c.id }, e.currentTarget) }, 'Random topic'),
-        h('button', { class: 'btn sm', type: 'button', onClick: () => topicPicker(s, c) }, 'Pick a topic')))));
-    const sec = chips([{ id: 'all', label: 'All sections' }, ...s.sections.map((x) => ({ id: x, label: x }))], browse.section, (id) => { browse.section = id; paintList(); });
+    const unitBtn = h('button', {
+      class: 'btn sm primary',
+      type: 'button',
+      onClick: (e) => start({ subject: s.id, section: browse.section }, e.currentTarget),
+    });
+    const paintList = () => {
+      const unitCount = fs.by_section?.[s.id]?.[browse.section] || 0;
+      unitBtn.hidden = browse.section === 'all';
+      unitBtn.textContent = browse.section === 'all' ? '' : `Practice ${browse.section} unit${edition === 'formula' ? ` (${unitCount})` : ''}`;
+      mount(list, s.chapters.filter((c) => browse.section === 'all' || c.section === browse.section).map((c) => {
+        const fcnt = fs.by_chapter?.[c.id] || 0;
+        return h('article', { class: 'tz-chap' },
+          h('div', h('b', c.name), h('span', { class: 'faint' }, `${c.section} · ${c.topics.length} topics${edition === 'formula' ? ` · ${fcnt} formulas` : ''}`)),
+          h('div', { class: 'tags' }, (c.exams || []).map((x) => h('span', { class: 'tag' }, x === 'advanced' ? 'Advanced' : 'Main'))),
+          h('div', { class: 'row' }, h('button', { class: 'btn sm primary', type: 'button', onClick: (e) => start({ subject: s.id, section: c.section, chapter: c.id }, e.currentTarget) }, edition === 'formula' ? 'Practice chapter' : 'Random topic'),
+            h('button', { class: 'btn sm', type: 'button', onClick: () => topicPicker(s, c) }, 'Pick a topic')));
+      }));
+    };
+    const sec = chips([{ id: 'all', label: 'All units' }, ...s.sections.map((x) => ({ id: x, label: edition === 'formula' ? `${x} (${fs.by_section?.[s.id]?.[x] || 0})` : x }))], browse.section, (id) => { browse.section = id; paintList(); });
     mount(box, h('div', { class: 'tz-browse', style: { '--sc': sc } },
-      h('div', { class: 'row' }, h('button', { class: 'btn sm ghost', type: 'button', onClick: () => { browse = null; paintTab(); } }, 'All subjects'), h('h2', s.name),
-        h('button', { class: 'btn sm primary', type: 'button', style: { marginLeft: 'auto' }, onClick: (e) => start({ subject: s.id }, e.currentTarget) }, `Random ${s.name}`)),
+      h('div', { class: 'row', style: { flexWrap: 'wrap', gap: '8px' } },
+        h('button', { class: 'btn sm ghost', type: 'button', onClick: () => { browse = null; paintTab(); } }, 'All subjects'),
+        h('h2', `${s.name} (${edition === 'formula' ? 'Formula Edition' : 'Theory'})`),
+        h('div', { class: 'row', style: { marginLeft: 'auto', gap: '8px' } },
+          unitBtn,
+          h('button', { class: 'btn sm', type: 'button', onClick: (e) => start({ subject: s.id }, e.currentTarget) }, `Random ${s.name}`))),
       sec, list));
     paintList();
   }
@@ -183,11 +220,17 @@ export default async function trivia(root, ctx) {
     mount(box, loadingPage(1));
     try {
       const v = await get('/api/trivia/cache');
-      mount(box, h('section', { class: 'panel' }, h('h3', 'Question vault'),
-        h('p', { class: 'mute' }, 'Questions are pre-generated in the background so most picks load instantly. When a chapter has one waiting, you get it straight away.'),
-        h('div', { class: 'nums big' }, stat('Ready now', num(v.total)), stat('Chapters covered', num(v.chapters)), stat('Topics covered', num(v.topics)),
-          ...Object.entries(v.by_subject).map(([k, n]) => stat(k[0].toUpperCase() + k.slice(1), num(n)))),
-        v.pregen ? h('p', { class: 'faint' }, v.pregen.paused ? `Generation is paused${v.pregen.reason ? `: ${v.pregen.reason}` : ''}.` : 'Generation is running.') : null));
+      const fb = v.formula_bank || { total: 0, chapters: 0, topics: 0, by_subject: {} };
+      mount(box,
+        h('section', { class: 'panel' }, h('h3', 'Formula Edition Bank (Local)'),
+          h('p', { class: 'mute' }, 'Formulas, NCERT statements, exceptions and named reactions stored in data/formulas/*.json for instant zero-latency practice.'),
+          h('div', { class: 'nums big' }, stat('Formula cards', num(fb.total)), stat('Chapters covered', `${num(fb.chapters)}/89`), stat('Topics covered', num(fb.topics)),
+            ...Object.entries(fb.by_subject || {}).map(([k, n]) => stat(k[0].toUpperCase() + k.slice(1), num(n))))),
+        h('section', { class: 'panel' }, h('h3', 'CJA Theory Cache'),
+          h('p', { class: 'mute' }, 'Questions are pre-generated in the background so most picks load instantly. When a chapter has one waiting, you get it straight away.'),
+          h('div', { class: 'nums big' }, stat('Ready now', num(v.total)), stat('Chapters covered', num(v.chapters)), stat('Topics covered', num(v.topics)),
+            ...Object.entries(v.by_subject).map(([k, n]) => stat(k[0].toUpperCase() + k.slice(1), num(n)))),
+          v.pregen ? h('p', { class: 'faint' }, v.pregen.paused ? `Generation is paused${v.pregen.reason ? `: ${v.pregen.reason}` : ''}.` : 'Generation is running.') : null));
     } catch (e) { mount(box, errorBox(e, () => paintVault(box))); }
   }
 
