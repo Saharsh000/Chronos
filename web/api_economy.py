@@ -144,6 +144,20 @@ async def rewards(c: Ctx):
         ready_at = (last + cd) if last is not None else now
         out[key] = {"available": ready_at <= now, "ready_at": ready_at, "retry_after": max(0, ready_at - now),
                     "cooldown": cd, "coins": [lo, hi], "xp": extra}
+    work_st = await c.db.get_work_status(c.uid, c.gid, now=now)
+    out["work"].update({
+        "available": work_st["available"],
+        "ready_at": work_st["ready_at"],
+        "retry_after": work_st["retry_after"],
+        "work_streak": work_st["work_streak"],
+        "study_bonus_active": work_st["study_bonus_active"],
+        "study_bonus_pct": config.WORK_STUDY_BONUS_PCT,
+        "speed_bonus_pct": config.WORK_SPEED_BONUS_PCT,
+        "speed_window": config.WORK_SPEED_BONUS_SECONDS,
+        "streak_step_pct": config.WORK_STREAK_STEP_PCT,
+        "streak_max_pct": config.WORK_STREAK_MAX_PCT,
+        "pending": work_st["pending"],
+    })
     out["beg"]["fail_chance"] = config.BEG_FAIL_CHANCE
     cur = await c.db.get_or_create_currency(c.uid, c.gid)
     out["wallet"] = {"coins": cur["coins"], "candy": cur.get("candy", 0)}
@@ -178,21 +192,52 @@ async def claim_daily(c: Ctx):
 
 @routes.post("/api/rewards/work")
 async def claim_work(c: Ctx):
-    r = await c.db.claim_work(c.uid, c.gid)
+    b: dict[str, Any] = {}
+    if c.request.can_read_body:
+        raw = await c.request.text()
+        if raw.strip():
+            b = await c.body()
+
+    if "choice" not in b or b["choice"] is None:
+        r = await c.db.start_work_shift(c.uid, c.gid)
+        if not r["success"]:
+            raise fail("Not yet. Try again later.", 429, "cooldown", retry_after=r["retry_after"])
+        return {
+            "stage": "challenge",
+            "resumed": r["resumed"],
+            "task": r["task"],
+            "started_at": r["started_at"],
+            "expires_at": r["expires_at"],
+            "work_streak": r["work_streak"],
+            "study_bonus_active": r["study_bonus_active"],
+            "study_bonus_pct": config.WORK_STUDY_BONUS_PCT,
+            "speed_bonus_pct": config.WORK_SPEED_BONUS_PCT,
+            "speed_window": config.WORK_SPEED_BONUS_SECONDS,
+        }
+
+    try:
+        choice = int(b["choice"])
+    except (TypeError, ValueError):
+        raise fail("Choice must be an option index (0-3).", 400, "invalid_choice")
+
+    r = await c.db.submit_work_shift(c.uid, c.gid, choice)
     if not r["success"]:
-        raise fail("Not yet. Try again later.", 429, "cooldown", retry_after=r["retry_after"])
-    out: dict[str, Any] = {k: r[k] for k in ("coins", "xp", "new_balance", "leveled_up", "old_level", "new_level")}
-    # Halloween box drops — COMPLETELY COMMENTED OUT (event ended)
-    # if random.random() < 0.35:
-    #     box = random.choices(["hbox_common", "hbox_uncommon", "hbox_rare"], weights=[0.75, 0.20, 0.05])[0]
-    #     candy = random.randint(8, 18)
-    #     await c.db.add_item(c.uid, c.gid, box, 1)
-    #     await c.db.add_candy(c.uid, c.gid, candy)
-    #     out["hallo"] = {"box": box_info(box), "candy": candy}
-    log.info("WORK CLAIM    | %s claimed in guild %s via web (coins=%s)", c.uid, c.gid, r["coins"])
-    level_events(c, r)
-    out["achievements"] = [a.id for a in await c.after()]
-    return out
+        reason = r.get("reason")
+        if reason in ("cooldown", "expired"):
+            msg = "That shift expired. Try again after the cooldown." if reason == "expired" else "Not yet. Try again later."
+            raise fail(msg, 429, reason, retry_after=r.get("retry_after", 0))
+        if reason == "no_shift":
+            raise fail("No active work shift. Start one first.", 409, "no_shift")
+        raise fail("Invalid choice.", 400, reason or "bad_choice")
+
+    if r["correct"]:
+        log.info("WORK CLAIM    | %s passed '%s' in guild %s via web (coins=%s, streak=%s)", c.uid, r["task"]["id"], c.gid, r["coins"], r["work_streak"])
+        level_events(c, r)
+        achievements = [a.id for a in await c.after()]
+    else:
+        log.info("WORK FAIL     | %s failed '%s' in guild %s via web", c.uid, r["task"]["id"], c.gid)
+        achievements = []
+    return {"stage": "result", **r, "achievements": achievements}
 
 
 @routes.post("/api/rewards/beg")

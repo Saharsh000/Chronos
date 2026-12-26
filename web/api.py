@@ -1159,15 +1159,34 @@ async def api_claim_daily(request: web.Request) -> web.Response:
 
 @require_auth
 async def api_claim_work(request: web.Request) -> web.Response:
-    """Quick mini-task for extra Chronocoins & XP."""
+    """Interactive work shift challenge/submit endpoint."""
     user_id, guild_id = _user_ctx(request)
     db = request.app["db"]
     now = int(time.time())
+    body: dict[str, Any] = {}
+    if request.can_read_body:
+        try:
+            raw = await request.text()
+            if raw.strip():
+                body = await request.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
 
-    result = await db.claim_work(user_id, guild_id, now=now)
+    if "choice" not in body or body["choice"] is None:
+        result = await db.start_work_shift(user_id, guild_id, now=now)
+        if not result.get("success"):
+            return web.json_response({"error": "Work is on cooldown.", "retry_after": result.get("retry_after", 0)}, status=429)
+        return web.json_response({"status": "challenge", "work": result})
+
+    try:
+        choice = int(body["choice"])
+    except (TypeError, ValueError):
+        return web.json_response({"error": "Invalid choice index."}, status=400)
+
+    result = await db.submit_work_shift(user_id, guild_id, choice, now=now)
     if not result.get("success"):
-        return web.json_response({"error": result.get("message", "Work is on cooldown.")}, status=400)
-
+        st = 429 if result.get("reason") in ("cooldown", "expired") else 400
+        return web.json_response({"error": result.get("reason", "Submit failed"), "retry_after": result.get("retry_after", 0)}, status=st)
     return web.json_response({"status": "ok", "work": result})
 
 

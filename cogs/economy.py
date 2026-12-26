@@ -1222,54 +1222,56 @@ class Economy(commands.Cog, name="Economy"):
         await ctx.send(embed=embed)
 
     # ------------------------------------------------------------------ #
-    # Extra coin-earning commands (on top of studying + `.daily`) - added
-    # since pets and pet food (see cogs/pets.py) aren't cheap.
+    # Extra coin-earning commands (on top of studying + `.daily`) - `.work`
+    # now runs an interactive JEE / TA shift instead of free instant cash.
     # ------------------------------------------------------------------ #
     @commands.command(name="work", aliases=["grind"])
     @commands.guild_only()
     async def work_cmd(self, ctx: commands.Context) -> None:
-        """Do a quick task for some Chronocoins (+ a little XP). Short cooldown - meant to be used often."""
-        result = await self.db.claim_work(ctx.author.id, ctx.guild.id)
-        if not result["success"]:
+        """Complete a quick Study Desk / TA shift for Chronocoins + XP. Wrong answers forfeit pay."""
+        shift = await self.db.start_work_shift(ctx.author.id, ctx.guild.id)
+        if not shift["success"]:
             await ctx.send(embed=embeds.info_embed(
                 "\u23F0 Not yet",
-                f"You can `{ctx.prefix}work` again in {format_duration(result['retry_after'])}.",
+                f"You can `{ctx.prefix}work` again in {format_duration(shift['retry_after'])}.",
             ))
             return
 
-        coin_e = emojis.coin(ctx.guild)
-        xp_e = emojis.xp(ctx.guild)
+        task = shift["task"]
+        streak = shift.get("work_streak", 0)
+        study_active = shift.get("study_bonus_active", False)
+        letters = ("A", "B", "C", "D")
+
+        bonus_lines = []
+        if study_active:
+            bonus_lines.append(f"📚 **Study Bonus Active:** +{config.WORK_STUDY_BONUS_PCT}% coins & XP")
+        else:
+            mins_needed = max(1, config.WORK_STUDY_THRESHOLD_SECONDS // 60)
+            bonus_lines.append(f"📚 Study {mins_needed}m today (or `.start`) for +{config.WORK_STUDY_BONUS_PCT}% pay")
+        bonus_lines.append(f"⚡ Answer within **{config.WORK_SPEED_BONUS_SECONDS}s** for +{config.WORK_SPEED_BONUS_PCT}% speed tip")
+        if streak > 0:
+            pct = min((streak + 1) * config.WORK_STREAK_STEP_PCT, config.WORK_STREAK_MAX_PCT)
+            bonus_lines.append(f"🔥 **Shift Streak:** {streak} (+{pct}% on next pass)")
+
+        option_block = "\n".join(f"**{letters[i]}.** `{opt}`" for i, opt in enumerate(task["options"]))
+        resumed_note = " *(Resumed active shift — finish this one first!)*" if shift.get("resumed") else ""
         embed = embeds.base_embed(
-            title="✅ Quick task complete",
-            description="A little extra progress for the grind.",
-            color=embeds.COLOR_SUCCESS,
+            title=f"{task['emoji']} {task['role']} · {task['subject']}",
+            description=(
+                f"{task['prompt']}{resumed_note}\n\n"
+                f"{option_block}\n\n"
+                + "\n".join(bonus_lines)
+            ),
+            color=embeds.COLOR_PRIMARY,
         )
-        embed.add_field(name=f"{coin_e} Chronocoins earned", value=f"+{result['coins']:,}", inline=True)
-        embed.add_field(name=f"{xp_e} XP earned", value=f"+{result['xp']} XP", inline=True)
-        embed.add_field(name="💰 New balance", value=f"{result['new_balance']:,} {coin_e}", inline=True)
+        embeds.set_footer(
+            embed,
+            f"Pass for {config.WORK_COINS_MIN:,}–{config.WORK_COINS_MAX:,} base coins (+bonuses) · Wrong answer pays 0 & triggers cooldown",
+        )
 
-        # HALLOWEEN EVENT: Chance to find a Hallo-Box + Candy while working — COMPLETELY COMMENTED OUT (event ended)
-        # if config.HALLOWEEN_EVENT and random.random() < 0.35:
-        #     work_box = random.choices(["hbox_common", "hbox_uncommon", "hbox_rare"], weights=[0.75, 0.20, 0.05])[0]
-        #     work_candy = random.randint(8, 18)
-        #     await self.db.add_item(ctx.author.id, ctx.guild.id, work_box, 1)
-        #     await self.db.add_candy(ctx.author.id, ctx.guild.id, work_candy)
-        #     box_info = halloween_catalog.get_box(work_box)
-        #     embed.add_field(
-        #         name=f"{box_info['emoji']} Hallo-Box Found!",
-        #         value=f"You stumbled upon a **{box_info['name']}** + **+{work_candy} \U0001F36C Candy** on the job!\nOpen with `{ctx.prefix}openbox {box_info['tier']}`.",
-        #         inline=False,
-        #     )
-
-        if result["leveled_up"]:
-            embed.add_field(
-                name="\U0001F389 Level Up!",
-                value=f"Level {result['old_level']} \u2192 **Level {result['new_level']}**",
-                inline=False,
-            )
-        log.info(f"WORK CLAIM    | {ctx.author} ({ctx.author.id}) claimed in guild {ctx.guild.id} (coins={result['coins']})")
-        await ctx.send(embed=embed)
-        await self._announce_achievements(ctx)
+        view = _WorkShiftView(self, ctx, task["options"])
+        msg = await ctx.send(embed=embed, view=view)
+        view.message = msg
 
     @commands.command(name="beg")
     @commands.guild_only()
@@ -1414,6 +1416,133 @@ class Economy(commands.Cog, name="Economy"):
             await ctx.send(embed=embeds.error_embed("That command only works inside a server."))
         else:
             raise error
+
+
+class _WorkShiftView(discord.ui.View):
+    """Interactive 4-choice answer buttons for `.work` / `.grind` shifts."""
+
+    def __init__(self, cog: Economy, ctx: commands.Context, options: list[str]) -> None:
+        super().__init__(timeout=90)
+        self.cog = cog
+        self.ctx = ctx
+        self.options = options
+        self.resolved = False
+        self.message: Optional[discord.Message] = None
+
+        letters = ("A", "B", "C", "D")
+        for idx, opt in enumerate(options[:4]):
+            short = opt if len(opt) <= 55 else f"{opt[:52]}..."
+            btn = discord.ui.Button(
+                label=f"{letters[idx]}. {short}",
+                style=discord.ButtonStyle.secondary,
+                row=idx // 2,
+                custom_id=f"work_opt_{idx}",
+            )
+            btn.callback = self._make_callback(idx)
+            self.add_item(btn)
+
+    def _make_callback(self, choice_idx: int):
+        async def _cb(interaction: discord.Interaction) -> None:
+            if interaction.user.id != self.ctx.author.id:
+                await interaction.response.send_message(
+                    embed=embeds.error_embed(f"That's {self.ctx.author.display_name}'s shift — run `{self.ctx.prefix}work` for your own."),
+                    ephemeral=True,
+                )
+                return
+            if self.resolved:
+                await interaction.response.defer()
+                return
+            self.resolved = True
+
+            result = await self.cog.db.submit_work_shift(self.ctx.author.id, self.ctx.guild.id, choice_idx)
+            if not result.get("success"):
+                for item in self.children:
+                    item.disabled = True
+                reason = result.get("reason")
+                msg = (
+                    f"This shift expired! Re-try in {format_duration(result.get('retry_after', 0))}."
+                    if reason == "expired"
+                    else f"This shift is no longer active. Run `{self.ctx.prefix}work` again."
+                )
+                await interaction.response.edit_message(embed=embeds.warning_embed("Shift Closed", msg), view=self)
+                self.stop()
+                return
+
+            correct_idx = result["correct_index"]
+            for idx, item in enumerate(self.children):
+                item.disabled = True
+                if idx == correct_idx:
+                    item.style = discord.ButtonStyle.success
+                elif idx == choice_idx and not result["correct"]:
+                    item.style = discord.ButtonStyle.danger
+
+            task = result["task"]
+            coin_e = emojis.coin(self.ctx.guild)
+            xp_e = emojis.xp(self.ctx.guild)
+            letters = ("A", "B", "C", "D")
+
+            if result["correct"]:
+                bd = result["breakdown"]
+                parts = [f"Base pay: **+{bd['base_coins']:,}** {coin_e}"]
+                if bd.get("study_coins"):
+                    parts.append(f"📚 Study focus (+{bd['study_bonus_pct']}%): **+{bd['study_coins']:,}**")
+                if bd.get("speed_coins"):
+                    parts.append(f"⚡ Quick clear ({result['elapsed']}s, +{bd['speed_bonus_pct']}%): **+{bd['speed_coins']:,}**")
+                if bd.get("streak_coins"):
+                    parts.append(f"🔥 Streak ×{result['work_streak']} (+{bd['streak_bonus_pct']}%): **+{bd['streak_coins']:,}**")
+
+                embed = embeds.base_embed(
+                    title=f"✅ Shift Complete · {task['role']}",
+                    description=f"**Correct!** `{letters[correct_idx]}. {task['options'][correct_idx]}`\n> {result['explanation']}",
+                    color=embeds.COLOR_SUCCESS,
+                )
+                embed.add_field(name=f"{coin_e} Chronocoins Earned", value=f"**+{result['coins']:,}**", inline=True)
+                embed.add_field(name=f"{xp_e} XP Earned", value=f"**+{result['xp']} XP**", inline=True)
+                embed.add_field(name="💰 New Balance", value=f"{result['new_balance']:,} {coin_e}", inline=True)
+                embed.add_field(name="🧾 Payout Breakdown", value="\n".join(parts), inline=False)
+                if result.get("leveled_up"):
+                    embed.add_field(
+                        name="\U0001F389 Level Up!",
+                        value=f"Level {result['old_level']} → **Level {result['new_level']}**",
+                        inline=False,
+                    )
+                log.info(
+                    f"WORK CLAIM    | {self.ctx.author} ({self.ctx.author.id}) passed '{task['id']}' in guild {self.ctx.guild.id} "
+                    f"(coins={result['coins']}, streak={result['work_streak']})"
+                )
+            else:
+                embed = embeds.base_embed(
+                    title=f"❌ Shift Botched · {task['role']}",
+                    description=(
+                        f"You picked `{letters[choice_idx]}. {task['options'][choice_idx]}`, "
+                        f"but the right answer was **{letters[correct_idx]}. `{task['options'][correct_idx]}`**.\n"
+                        f"> {result['explanation']}\n\n"
+                        "Supervisor withheld shift pay (**0 Chronocoins**) and reset your shift streak."
+                    ),
+                    color=embeds.COLOR_ERROR,
+                )
+                embed.add_field(name="🔥 Shift Streak", value="Reset to **0**", inline=True)
+                embed.add_field(name="⏰ Next Shift", value=format_duration(config.WORK_COOLDOWN_SECONDS), inline=True)
+                log.info(
+                    f"WORK FAIL     | {self.ctx.author} ({self.ctx.author.id}) failed '{task['id']}' in guild {self.ctx.guild.id}"
+                )
+
+            await interaction.response.edit_message(embed=embed, view=self)
+            self.stop()
+            if result["correct"]:
+                await self.cog._announce_achievements(self.ctx)
+
+        return _cb
+
+    async def on_timeout(self) -> None:
+        if self.resolved or not self.message:
+            return
+        for item in self.children:
+            item.disabled = True
+        try:
+            await self.message.edit(view=self)
+        except Exception:
+            pass
 
 
 async def setup(bot: commands.Bot) -> None:

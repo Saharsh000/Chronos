@@ -4,7 +4,7 @@ import time
 from unittest import mock
 
 import config
-from utils import economy
+from utils import economy, work_tasks
 from tests.web_helpers import GID, OTHER, UID, WebCase
 
 
@@ -30,12 +30,25 @@ class EconomyApiTests(WebCase):
         self.assertEqual((st, again["code"]), (409, "already_claimed"))
 
     async def test_work_beg_weekly_cooldowns(self) -> None:
-        st, w = await self.post("/api/rewards/work")
-        self.assertEqual(st, 200)
-        self.assertTrue(config.WORK_COINS_MIN <= w["coins"] <= config.WORK_COINS_MAX)
-        st, w2 = await self.post("/api/rewards/work")
-        self.assertEqual((st, w2["code"]), (429, "cooldown"))
+        # Calling work without choice issues a challenge (no free instant payout)
+        st, ch = await self.post("/api/rewards/work")
+        self.assertEqual((st, ch["stage"]), (200, "challenge"))
+        self.assertEqual(len(ch["task"]["options"]), 4)
+        # Re-requesting returns the exact same pending shift (anti-reroll)
+        st_resumed, ch2 = await self.post("/api/rewards/work")
+        self.assertEqual((st_resumed, ch2["resumed"], ch2["task"]["prompt"]), (200, True, ch["task"]["prompt"]))
+
+        # Wrong answer pays 0 coins and puts work on cooldown
+        row_task = await self.db._get_or_create_work_row(UID, GID)
+        import json as _json
+        correct_idx = _json.loads(row_task["pending_task_json"])["correct_index"]
+        wrong_idx = (correct_idx + 1) % 4
+        st_fail, fail_res = await self.post("/api/rewards/work", {"choice": wrong_idx})
+        self.assertEqual((st_fail, fail_res["stage"], fail_res["correct"], fail_res["coins"], fail_res["work_streak"]), (200, "result", False, 0, 0))
+        st_cd, w2 = await self.post("/api/rewards/work")
+        self.assertEqual((st_cd, w2["code"]), (429, "cooldown"))
         self.assertGreater(w2["retry_after"], 0)
+
         st, b = await self.post("/api/rewards/beg")
         self.assertEqual(st, 200)
         self.assertIn("scene", b)
@@ -44,6 +57,47 @@ class EconomyApiTests(WebCase):
         self.assertNotIn("hallo", wk)                                         # Halloween ended
         self.assertEqual(await self.db.get_item_qty(UID, GID, "mystery_box"), 1)
         self.assertEqual((await self.post("/api/rewards/weekly"))[0], 429)
+
+    async def test_work_shift_correct_bonuses_and_expiry(self) -> None:
+        now = int(time.time())
+        # Give user a 25m completed session today to activate the +50% Study Focus Bonus
+        sid = await self.db.start_session(UID, GID, "physics", None, now - 1500)
+        await self.db.end_session(sid, now, "manual_stop")
+
+        fixed = work_tasks.WorkTask(
+            id="test_ke",
+            role="Physics Lab TA",
+            emoji="⚡",
+            subject="Physics",
+            prompt="Test prompt",
+            options=("10 J", "20 J", "30 J", "40 J"),
+            correct_index=1,
+            explanation="Test explanation.",
+        )
+        with mock.patch("utils.work_tasks.generate_work_task", return_value=fixed):
+            sh = await self.db.start_work_shift(UID, GID, now=now)
+        self.assertTrue(sh["success"] and sh["study_bonus_active"])
+
+        # Answer correctly within speed window (5s) -> base + 50% study + 25% speed + 5% streak
+        res = await self.db.submit_work_shift(UID, GID, 1, now=now + 5)
+        self.assertTrue(res["success"] and res["correct"])
+        self.assertEqual(res["work_streak"], 1)
+        bd = res["breakdown"]
+        self.assertEqual(bd["study_bonus_pct"], config.WORK_STUDY_BONUS_PCT)
+        self.assertEqual(bd["speed_bonus_pct"], config.WORK_SPEED_BONUS_PCT)
+        self.assertEqual(bd["streak_bonus_pct"], config.WORK_STREAK_STEP_PCT)
+        self.assertEqual(res["coins"], bd["base_coins"] + bd["study_coins"] + bd["speed_coins"] + bd["streak_coins"])
+
+        # Next hour shift that expires unanswered triggers abandon penalty and resets streak
+        later = now + config.WORK_COOLDOWN_SECONDS + 10
+        with mock.patch("utils.work_tasks.generate_work_task", return_value=fixed):
+            sh2 = await self.db.start_work_shift(UID, GID, now=later)
+        self.assertTrue(sh2["success"])
+        exp = await self.db.submit_work_shift(UID, GID, 1, now=later + config.WORK_PENDING_TTL_SECONDS + 5)
+        self.assertEqual((exp["success"], exp.get("reason")), (False, "expired"))
+        status_after = await self.db.get_work_status(UID, GID, now=later + config.WORK_PENDING_TTL_SECONDS + 6)
+        self.assertEqual(status_after["work_streak"], 0)
+        self.assertFalse(status_after["available"])
 
     async def test_shop_buy_flow_and_errors(self) -> None:
         st, s = await self.get("/api/shop")

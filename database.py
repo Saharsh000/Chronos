@@ -55,7 +55,7 @@ from typing import Any, Optional
 import aiosqlite
 
 import config
-from utils import economy, streaks
+from utils import economy, streaks, work_tasks
 from utils import food as food_catalog
 from utils import halloween as halloween_catalog
 from utils import lab as lab_catalog
@@ -247,6 +247,19 @@ CREATE TABLE IF NOT EXISTS guild_custom_tags (
     title_text TEXT NOT NULL,
     price      INTEGER NOT NULL,
     PRIMARY KEY (guild_id, item_id)
+);
+
+-- Active / tracked work shift challenges & streaks for `.work` / `.grind`
+CREATE TABLE IF NOT EXISTS user_work (
+    user_id            INTEGER NOT NULL,
+    guild_id           INTEGER NOT NULL,
+    work_streak        INTEGER NOT NULL DEFAULT 0,
+    total_shifts       INTEGER NOT NULL DEFAULT 0,
+    shifts_passed      INTEGER NOT NULL DEFAULT 0,
+    pending_task_json  TEXT,
+    pending_started_at INTEGER,
+    pending_expires_at INTEGER,
+    PRIMARY KEY (user_id, guild_id)
 );
 
 -- Owned pets - see utils/pets.py for the species catalog. One row per
@@ -594,7 +607,7 @@ class Database:
         tables = [
             "user_stats", "subject_stats", "user_currency", "user_inventory",
             "achievements_unlocked", "user_pets", "pet_mega_quests", "user_daily", "user_cooldowns",
-            "halloween_pass", "user_trivia_stats", "lab_unlocks", "lab_elements",
+            "halloween_pass", "user_trivia_stats", "user_work", "lab_unlocks", "lab_elements",
             "lab_compounds", "lab_daily", "lab_discoveries",
         ]
         total_synced = 0
@@ -645,6 +658,19 @@ class Database:
             claimed_level     INTEGER NOT NULL DEFAULT 0,
             created_at        INTEGER NOT NULL,
             updated_at        INTEGER NOT NULL,
+            PRIMARY KEY (user_id, guild_id)
+        );
+        """)
+        await self._conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_work (
+            user_id            INTEGER NOT NULL,
+            guild_id           INTEGER NOT NULL,
+            work_streak        INTEGER NOT NULL DEFAULT 0,
+            total_shifts       INTEGER NOT NULL DEFAULT 0,
+            shifts_passed      INTEGER NOT NULL DEFAULT 0,
+            pending_task_json  TEXT,
+            pending_started_at INTEGER,
+            pending_expires_at INTEGER,
             PRIMARY KEY (user_id, guild_id)
         );
         """)
@@ -2400,23 +2426,323 @@ class Database:
             (user_id, guild_id, cooldown_id, now),
         )
 
-    async def claim_work(self, user_id: int, guild_id: int, now: Optional[int] = None) -> dict[str, Any]:
-        """`.work` - a short-cooldown coin (+small XP) grant, meant to be
-        claimed often. Returns {'success': False, 'reason': 'cooldown',
-        'retry_after': int} or {'success': True, 'coins', 'xp',
-        'new_balance', 'old_level', 'new_level', 'leveled_up'}."""
+    async def _has_study_focus_today(self, user_id: int, guild_id: int, now: int) -> tuple[bool, int, bool]:
+        """Return (bonus_active, today_seconds, active_session_running) for `.work` Focus Bonus."""
+        cur = await self.conn.execute(
+            """
+            SELECT COALESCE(SUM(duration_seconds), 0) AS today_seconds
+            FROM session_log
+            WHERE user_id = ? AND guild_id = ?
+              AND date(start_time, 'unixepoch', ?) = date(?, 'unixepoch', ?)
+            """,
+            (user_id, guild_id, config.IST_SQL_MODIFIER, now, config.IST_SQL_MODIFIER),
+        )
+        row = await cur.fetchone()
+        today_seconds = int(row["today_seconds"] or 0) if row else 0
+        active = await self.get_active_session(user_id, guild_id)
+        active_running = bool(active)
+        if active_running:
+            today_seconds = max(today_seconds, max(0, now - int(active["start_time"])))
+        bonus_active = active_running or today_seconds >= config.WORK_STUDY_THRESHOLD_SECONDS
+        return bonus_active, today_seconds, active_running
+
+    async def _get_or_create_work_row(self, user_id: int, guild_id: int) -> dict[str, Any]:
+        await self.conn.execute(
+            "INSERT OR IGNORE INTO user_work (user_id, guild_id) VALUES (?, ?)",
+            (user_id, guild_id),
+        )
+        cur = await self.conn.execute(
+            "SELECT * FROM user_work WHERE user_id = ? AND guild_id = ?",
+            (user_id, guild_id),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else {
+            "user_id": user_id,
+            "guild_id": guild_id,
+            "work_streak": 0,
+            "total_shifts": 0,
+            "shifts_passed": 0,
+            "pending_task_json": None,
+            "pending_started_at": None,
+            "pending_expires_at": None,
+        }
+
+    async def _expire_stale_work_shift(self, user_id: int, guild_id: int, work_row: dict[str, Any], now: int) -> dict[str, Any]:
+        """Clear an expired pending shift, reset streak, and enforce abandon micro-cooldown."""
+        exp = work_row.get("pending_expires_at")
+        if work_row.get("pending_task_json") and exp is not None and now > int(exp):
+            await self.conn.execute(
+                """
+                UPDATE user_work
+                SET pending_task_json = NULL,
+                    pending_started_at = NULL,
+                    pending_expires_at = NULL,
+                    work_streak = 0
+                WHERE user_id = ? AND guild_id = ?
+                """,
+                (user_id, guild_id),
+            )
+            last_cd = await self.get_cooldown(user_id, guild_id, "work")
+            abandon_stamp = now - max(0, config.WORK_COOLDOWN_SECONDS - config.WORK_ABANDON_COOLDOWN_SECONDS)
+            if last_cd is None or abandon_stamp > last_cd:
+                await self._set_cooldown(user_id, guild_id, "work", abandon_stamp)
+            await self.conn.commit()
+            work_row["pending_task_json"] = None
+            work_row["pending_started_at"] = None
+            work_row["pending_expires_at"] = None
+            work_row["work_streak"] = 0
+        return work_row
+
+    async def get_work_status(self, user_id: int, guild_id: int, now: Optional[int] = None) -> dict[str, Any]:
+        """Inspect `.work` cooldown, shift streak, focus bonus state, and any active pending task."""
         now = now if now is not None else int(time.time())
+        work_row = await self._get_or_create_work_row(user_id, guild_id)
+        work_row = await self._expire_stale_work_shift(user_id, guild_id, work_row, now)
+        last = await self.get_cooldown(user_id, guild_id, "work")
+        ready_at = (last + config.WORK_COOLDOWN_SECONDS) if last is not None else now
+        study_active, today_seconds, active_running = await self._has_study_focus_today(user_id, guild_id, now)
+
+        pending_public = None
+        if work_row.get("pending_task_json"):
+            task = json.loads(work_row["pending_task_json"])
+            pending_public = {
+                "id": task["id"],
+                "role": task["role"],
+                "emoji": task["emoji"],
+                "subject": task["subject"],
+                "prompt": task["prompt"],
+                "options": task["options"],
+                "started_at": work_row["pending_started_at"],
+                "expires_at": work_row["pending_expires_at"],
+            }
+
+        return {
+            "available": ready_at <= now,
+            "ready_at": ready_at,
+            "retry_after": max(0, ready_at - now),
+            "work_streak": work_row["work_streak"],
+            "total_shifts": work_row["total_shifts"],
+            "shifts_passed": work_row["shifts_passed"],
+            "study_bonus_active": study_active,
+            "today_seconds": today_seconds,
+            "active_session": active_running,
+            "pending": pending_public,
+        }
+
+    async def start_work_shift(self, user_id: int, guild_id: int, now: Optional[int] = None) -> dict[str, Any]:
+        """Issue (or resume) a `.work` shift mini-challenge.
+
+        Re-running before solving/failing returns the exact same pending shift
+        so players cannot reroll for easier problems.
+        """
+        now = now if now is not None else int(time.time())
+        work_row = await self._get_or_create_work_row(user_id, guild_id)
+        work_row = await self._expire_stale_work_shift(user_id, guild_id, work_row, now)
+
         last = await self.get_cooldown(user_id, guild_id, "work")
         if last is not None and now - last < config.WORK_COOLDOWN_SECONDS:
-            return {"success": False, "reason": "cooldown", "retry_after": config.WORK_COOLDOWN_SECONDS - (now - last)}
+            return {
+                "success": False,
+                "reason": "cooldown",
+                "retry_after": config.WORK_COOLDOWN_SECONDS - (now - last),
+            }
 
-        coins = random.randint(config.WORK_COINS_MIN, config.WORK_COINS_MAX)
-        xp = random.randint(config.WORK_XP_MIN, config.WORK_XP_MAX)
-        await self._set_cooldown(user_id, guild_id, "work", now)
+        study_active, today_seconds, active_running = await self._has_study_focus_today(user_id, guild_id, now)
+
+        if work_row.get("pending_task_json"):
+            task_dict = json.loads(work_row["pending_task_json"])
+            return {
+                "success": True,
+                "resumed": True,
+                "task": {
+                    "id": task_dict["id"],
+                    "role": task_dict["role"],
+                    "emoji": task_dict["emoji"],
+                    "subject": task_dict["subject"],
+                    "prompt": task_dict["prompt"],
+                    "options": task_dict["options"],
+                },
+                "started_at": work_row["pending_started_at"],
+                "expires_at": work_row["pending_expires_at"],
+                "work_streak": work_row["work_streak"],
+                "study_bonus_active": study_active,
+                "today_seconds": today_seconds,
+                "active_session": active_running,
+            }
+
+        task = work_tasks.generate_work_task(user_id)
+        task_dict = task.to_dict(include_answer=True)
+        expires_at = now + config.WORK_PENDING_TTL_SECONDS
+        await self.conn.execute(
+            """
+            UPDATE user_work
+            SET pending_task_json = ?, pending_started_at = ?, pending_expires_at = ?
+            WHERE user_id = ? AND guild_id = ?
+            """,
+            (json.dumps(task_dict), now, expires_at, user_id, guild_id),
+        )
         await self.conn.commit()
-        new_balance = await self.add_coins(user_id, guild_id, coins)
-        xp_result = await self.grant_xp(user_id, guild_id, xp)
-        return {"success": True, "coins": coins, "xp": xp, "new_balance": new_balance, **xp_result}
+
+        return {
+            "success": True,
+            "resumed": False,
+            "task": task.to_dict(include_answer=False),
+            "started_at": now,
+            "expires_at": expires_at,
+            "work_streak": work_row["work_streak"],
+            "study_bonus_active": study_active,
+            "today_seconds": today_seconds,
+            "active_session": active_running,
+        }
+
+    async def submit_work_shift(
+        self, user_id: int, guild_id: int, choice_index: int, now: Optional[int] = None
+    ) -> dict[str, Any]:
+        """Grade the user's active `.work` shift answer, set the cooldown, and pay bonuses on success."""
+        now = now if now is not None else int(time.time())
+        work_row = await self._get_or_create_work_row(user_id, guild_id)
+
+        if not work_row.get("pending_task_json"):
+            last = await self.get_cooldown(user_id, guild_id, "work")
+            if last is not None and now - last < config.WORK_COOLDOWN_SECONDS:
+                return {
+                    "success": False,
+                    "reason": "cooldown",
+                    "retry_after": config.WORK_COOLDOWN_SECONDS - (now - last),
+                }
+            return {"success": False, "reason": "no_shift"}
+
+        exp = work_row.get("pending_expires_at")
+        if exp is not None and now > int(exp):
+            await self._expire_stale_work_shift(user_id, guild_id, work_row, now)
+            return {
+                "success": False,
+                "reason": "expired",
+                "retry_after": config.WORK_ABANDON_COOLDOWN_SECONDS,
+            }
+
+        task_dict = json.loads(work_row["pending_task_json"])
+        if not isinstance(choice_index, int) or isinstance(choice_index, bool) or not (0 <= choice_index < len(task_dict["options"])):
+            return {"success": False, "reason": "invalid_choice"}
+
+        started_at = int(work_row.get("pending_started_at") or now)
+        elapsed = max(0, now - started_at)
+        correct = choice_index == int(task_dict["correct_index"])
+
+        # Clear pending shift and trigger the full cooldown unconditionally
+        await self._set_cooldown(user_id, guild_id, "work", now)
+
+        if not correct:
+            await self.conn.execute(
+                """
+                UPDATE user_work
+                SET pending_task_json = NULL,
+                    pending_started_at = NULL,
+                    pending_expires_at = NULL,
+                    work_streak = 0,
+                    total_shifts = total_shifts + 1
+                WHERE user_id = ? AND guild_id = ?
+                """,
+                (user_id, guild_id),
+            )
+            await self.conn.commit()
+            cur_wallet = await self.get_or_create_currency(user_id, guild_id)
+            return {
+                "success": True,
+                "correct": False,
+                "task": {
+                    "id": task_dict["id"],
+                    "role": task_dict["role"],
+                    "emoji": task_dict["emoji"],
+                    "subject": task_dict["subject"],
+                    "prompt": task_dict["prompt"],
+                    "options": task_dict["options"],
+                },
+                "chosen_index": choice_index,
+                "correct_index": task_dict["correct_index"],
+                "explanation": task_dict["explanation"],
+                "elapsed": elapsed,
+                "coins": 0,
+                "xp": 0,
+                "new_balance": cur_wallet["coins"],
+                "work_streak": 0,
+                "leveled_up": False,
+                "old_level": None,
+                "new_level": None,
+                "breakdown": {},
+            }
+
+        new_streak = int(work_row.get("work_streak", 0)) + 1
+        await self.conn.execute(
+            """
+            UPDATE user_work
+            SET pending_task_json = NULL,
+                pending_started_at = NULL,
+                pending_expires_at = NULL,
+                work_streak = ?,
+                total_shifts = total_shifts + 1,
+                shifts_passed = shifts_passed + 1
+            WHERE user_id = ? AND guild_id = ?
+            """,
+            (new_streak, user_id, guild_id),
+        )
+
+        base_coins = random.randint(config.WORK_COINS_MIN, config.WORK_COINS_MAX)
+        base_xp = random.randint(config.WORK_XP_MIN, config.WORK_XP_MAX)
+
+        study_active, _, _ = await self._has_study_focus_today(user_id, guild_id, now)
+        study_coins = round(base_coins * config.WORK_STUDY_BONUS_PCT / 100) if study_active else 0
+        study_xp = round(base_xp * config.WORK_STUDY_BONUS_PCT / 100) if study_active else 0
+
+        speed_active = elapsed <= config.WORK_SPEED_BONUS_SECONDS
+        speed_coins = round(base_coins * config.WORK_SPEED_BONUS_PCT / 100) if speed_active else 0
+
+        streak_pct = min(new_streak * config.WORK_STREAK_STEP_PCT, config.WORK_STREAK_MAX_PCT)
+        streak_coins = round(base_coins * streak_pct / 100)
+
+        total_coins = base_coins + study_coins + speed_coins + streak_coins
+        total_xp = base_xp + study_xp
+
+        await self.conn.commit()
+        new_balance = await self.add_coins(user_id, guild_id, total_coins)
+        xp_result = await self.grant_xp(user_id, guild_id, total_xp)
+
+        return {
+            "success": True,
+            "correct": True,
+            "task": {
+                "id": task_dict["id"],
+                "role": task_dict["role"],
+                "emoji": task_dict["emoji"],
+                "subject": task_dict["subject"],
+                "prompt": task_dict["prompt"],
+                "options": task_dict["options"],
+            },
+            "chosen_index": choice_index,
+            "correct_index": task_dict["correct_index"],
+            "explanation": task_dict["explanation"],
+            "elapsed": elapsed,
+            "coins": total_coins,
+            "xp": total_xp,
+            "new_balance": new_balance,
+            "work_streak": new_streak,
+            "breakdown": {
+                "base_coins": base_coins,
+                "study_coins": study_coins,
+                "study_bonus_pct": config.WORK_STUDY_BONUS_PCT if study_active else 0,
+                "speed_coins": speed_coins,
+                "speed_bonus_pct": config.WORK_SPEED_BONUS_PCT if speed_active else 0,
+                "streak_coins": streak_coins,
+                "streak_bonus_pct": streak_pct,
+                "base_xp": base_xp,
+                "study_xp": study_xp,
+            },
+            **xp_result,
+        }
+
+    async def claim_work(self, user_id: int, guild_id: int, now: Optional[int] = None) -> dict[str, Any]:
+        """Legacy helper removed in favor of interactive start_work_shift + submit_work_shift."""
+        return await self.start_work_shift(user_id, guild_id, now=now)
 
     async def claim_beg(self, user_id: int, guild_id: int, now: Optional[int] = None) -> dict[str, Any]:
         """`.beg` - an even-shorter-cooldown coin grant than `.work`,

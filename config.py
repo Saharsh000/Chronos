@@ -66,10 +66,18 @@ FOOD_SELL_RATE = float(os.getenv("FOOD_SELL_RATE", "0.5"))
 
 # --- Extra coin-earning commands (scaled for 50k+ player economy) ------------
 WORK_COOLDOWN_SECONDS = int(os.getenv("WORK_COOLDOWN_SECONDS", str(60 * 60)))
-WORK_COINS_MIN = int(os.getenv("WORK_COINS_MIN", "3500"))
-WORK_COINS_MAX = int(os.getenv("WORK_COINS_MAX", "8000"))
-WORK_XP_MIN = int(os.getenv("WORK_XP_MIN", "10"))
-WORK_XP_MAX = int(os.getenv("WORK_XP_MAX", "25"))
+WORK_COINS_MIN = int(os.getenv("WORK_COINS_MIN", "1800"))
+WORK_COINS_MAX = int(os.getenv("WORK_COINS_MAX", "3200"))
+WORK_XP_MIN = int(os.getenv("WORK_XP_MIN", "30"))
+WORK_XP_MAX = int(os.getenv("WORK_XP_MAX", "65"))
+WORK_STUDY_THRESHOLD_SECONDS = int(os.getenv("WORK_STUDY_THRESHOLD_SECONDS", str(20 * 60)))
+WORK_STUDY_BONUS_PCT = int(os.getenv("WORK_STUDY_BONUS_PCT", "50"))
+WORK_SPEED_BONUS_SECONDS = int(os.getenv("WORK_SPEED_BONUS_SECONDS", "12"))
+WORK_SPEED_BONUS_PCT = int(os.getenv("WORK_SPEED_BONUS_PCT", "25"))
+WORK_STREAK_STEP_PCT = int(os.getenv("WORK_STREAK_STEP_PCT", "5"))
+WORK_STREAK_MAX_PCT = int(os.getenv("WORK_STREAK_MAX_PCT", "30"))
+WORK_PENDING_TTL_SECONDS = int(os.getenv("WORK_PENDING_TTL_SECONDS", str(10 * 60)))
+WORK_ABANDON_COOLDOWN_SECONDS = int(os.getenv("WORK_ABANDON_COOLDOWN_SECONDS", str(5 * 60)))
 
 # `.beg` - a much shorter cooldown than `.work`, smaller (and sometimes
 # zero) payout, purely for flavor/frequent small top-ups.

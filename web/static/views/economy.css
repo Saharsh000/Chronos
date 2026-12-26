@@ -9,6 +9,9 @@
 .reveal { display: grid; gap: 14px; justify-items: center; text-align: center; }
 .reveal .amount { font: 800 2.6rem var(--display); letter-spacing: -.03em; display: inline-flex; align-items: center; gap: 12px; }
 .reveal .extra { width: 100%; padding: 12px 14px; border-radius: var(--r); background: var(--s2); text-align: left; }
+.shift-prompt { font-size: 1rem; line-height: 1.5; padding: 12px 14px; border-radius: var(--r); background: var(--s2); border-left: 3px solid var(--accent); }
+.shift-opts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.shift-opt { justify-content: flex-start; text-align: left; white-space: normal; height: auto; padding: 10px 12px; }
 .story { text-align: left; border-left: 3px solid var(--accent); padding: 4px 0 4px 14px; color: var(--mute); }
 .shop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; }
 .sitem { display: grid; gap: 10px; align-content: start; padding: 18px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--s1); }
