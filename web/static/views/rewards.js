@@ -26,78 +26,7 @@ export default async function rewards(root, ctx) {
     countUp(amt, lines);
   }
 
-  function revealWork(r) {
-    if (!r.correct) {
-      const letters = ['A', 'B', 'C', 'D'];
-      modal({
-        title: 'Shift botched — 0 coins',
-        content: h('div', { class: 'reveal' },
-          h('div', { class: 'story' },
-            h('b', `${r.task.emoji} ${r.task.role}`),
-            h('p', { style: { marginTop: '6px' } }, `Correct answer: ${letters[r.correct_index]}. ${r.task.options[r.correct_index]}`),
-            h('p', { class: 'faint', style: { marginTop: '6px' } }, r.explanation)),
-          h('div', { class: 'extra' }, h('b', 'Pay withheld'), h('div', { class: 'mute' }, 'Wrong answers pay 0 coins, reset your shift streak to 0, and trigger the 1h cooldown.'))),
-        actions: [{ label: 'Got it', kind: 'primary', value: true }],
-      });
-      return;
-    }
-    const bd = r.breakdown || {};
-    const body = [
-      h('div', { class: 'row', style: { justifyContent: 'center', flexWrap: 'wrap' } },
-        h('span', { class: 'tag' }, `Base +${num(bd.base_coins ?? r.coins)}`),
-        bd.study_coins ? h('span', { class: 'tag good' }, `Study bonus +${num(bd.study_coins)}`) : null,
-        bd.speed_coins ? h('span', { class: 'tag accent' }, `Speed +${num(bd.speed_coins)} (${r.elapsed}s)`) : null,
-        bd.streak_coins ? h('span', { class: 'tag' }, `Streak ×${r.work_streak} +${num(bd.streak_coins)}`) : null,
-        h('span', { class: 'tag accent' }, `+${r.xp} XP`)),
-      r.explanation ? h('div', { class: 'extra' }, h('b', 'Verified'), h('div', { class: 'mute' }, r.explanation)) : null,
-      r.leveled_up ? h('div', { class: 'extra' }, h('b', `Level up: ${r.old_level} to ${r.new_level}`)) : null,
-      (r.achievements || []).length ? h('div', { class: 'extra' }, h('b', 'Achievement unlocked'), h('div', { class: 'mute' }, 'Check the Achievements page.')) : null,
-    ];
-    reveal('Shift complete', r.coins ?? 0, body.filter(Boolean));
-  }
-
-  async function startWorkShift(btn) {
-    let ch = null;
-    await act(btn, async () => { ch = await post('/api/rewards/work', {}); });
-    if (!ch || !ch.task) return;
-
-    const letters = ['A', 'B', 'C', 'D'];
-    const timer = h('span', { class: 'tag accent' }, '0s');
-    const started = ch.started_at || nowSec();
-    const tick = setInterval(() => {
-      const sec = Math.max(0, nowSec() - started);
-      timer.textContent = sec <= ch.speed_window ? `${sec}s ⚡ speed window` : `${sec}s`;
-    }, 500);
-
-    const m = modal({
-      title: `${ch.task.emoji} ${ch.task.role} · ${ch.task.subject}`,
-      onClose: () => clearInterval(tick),
-      content: h('div', { class: 'stack' },
-        h('div', { class: 'row', style: { flexWrap: 'wrap' } },
-          timer,
-          ch.study_bonus_active ? h('span', { class: 'tag good' }, `Study Bonus +${ch.study_bonus_pct}%`) : h('span', { class: 'tag' }, `Study 20m today for +${ch.study_bonus_pct}%`),
-          ch.work_streak ? h('span', { class: 'tag' }, `Streak ${ch.work_streak}`) : null),
-        h('p', { class: 'shift-prompt' }, ch.task.prompt.replace(/\*\*/g, '').replace(/`/g, '')),
-        h('div', { class: 'shift-opts' },
-          ch.task.options.map((opt, idx) => h('button', {
-            type: 'button',
-            class: 'btn shift-opt',
-            onClick: async (e) => {
-              await act(e.currentTarget, async () => {
-                const res = await post('/api/rewards/work', { choice: idx });
-                clearInterval(tick);
-                m.close();
-                revealWork(res);
-                await load();
-              });
-            },
-          }, `${letters[idx]}. ${opt}`))),
-        h('div', { class: 'faint', style: { fontSize: '.82rem' } }, 'Wrong answers pay 0 Chronocoins, reset your streak, and put your shift on cooldown.')),
-    });
-  }
-
   async function claim(kind, btn) {
-    if (kind === 'work') return startWorkShift(btn);
     await act(btn, async () => {
       const r = await post(`/api/rewards/${kind}`);
       const body = [];
@@ -120,11 +49,10 @@ export default async function rewards(root, ctx) {
 
   function card(kind, title, icon, c, blurb, extra) {
     const ready = c.available;
-    const actionLabel = !ready ? 'On cooldown' : (kind === 'work' ? (c.pending ? 'Resume shift' : 'Start shift') : `Claim ${title.toLowerCase()}`);
-    const btn = h('button', { class: `btn ${ready ? 'primary' : ''}`, disabled: !ready, onClick: (e) => claim(kind, e.currentTarget) }, actionLabel);
+    const btn = h('button', { class: `btn ${ready ? 'primary' : ''}`, disabled: !ready, onClick: (e) => claim(kind, e.currentTarget) }, ready ? `Claim ${title.toLowerCase()}` : 'On cooldown');
     return h('div', { class: `claim ${ready ? 'ready' : ''}` }, h('div', { class: 'row' }, ico(icon, 36), h('h2', title)), h('p', { class: 'mute' }, blurb),
-      h('div', { class: 'range' }, `${num(c.coins[0])} to ${num(c.coins[1])} ${kind === 'work' ? 'base ' : ''}coins${c.xp ? ` · ${c.xp[0]} to ${c.xp[1]} XP` : ''}${kind === 'beg' ? ` · ${Math.round(c.fail_chance * 100)}% chance of nothing` : ''}`),
-      extra, ready ? h('div', { class: 'cd' }, kind === 'work' && c.pending ? 'Shift waiting' : 'Ready') : h('div', { class: 'cd', dataset: { at: c.ready_at ?? c.next_at } }, clock(left(c))), btn);
+      h('div', { class: 'range' }, `${num(c.coins[0])} to ${num(c.coins[1])} coins${c.xp ? ` · ${c.xp[0]} to ${c.xp[1]} XP` : ''}${kind === 'beg' ? ` · ${Math.round(c.fail_chance * 100)}% chance of nothing` : ''}`),
+      extra, ready ? h('div', { class: 'cd' }, 'Ready') : h('div', { class: 'cd', dataset: { at: c.ready_at ?? c.next_at } }, clock(left(c))), btn);
   }
 
   function paint() {
@@ -137,7 +65,7 @@ export default async function rewards(root, ctx) {
     mount(cards,
       card('daily', 'Daily', 'chronocoin', { ...dl, ready_at: dl.next_at }, `Once per day, resets at 00:00 IST. Streak ${streak} ${streak === 1 ? 'day' : 'days'} (+${dl.bonus_per_day} coins per day, capped at ${dl.bonus_cap_days}). A Mystery Box every ${dl.box_every} days.`,
         h('div', { class: 'stack' }, dots, next ? h('span', { class: 'faint' }, `Next milestone: day ${next.days}, +${num(next.coins)} coins`) : null)),
-      card('work', 'Work', 'study_book', d.work, `Solve a quick JEE/TA problem to earn shift pay. ${d.work.study_bonus_active ? `Study Bonus +${d.work.study_bonus_pct}% active` : `Study 20m today for +${d.work.study_bonus_pct}%`}${d.work.work_streak ? ` · Streak ×${d.work.work_streak}` : ''}.`),
+      card('work', 'Work', 'study_book', d.work, 'A quick task for coins and a little XP. Short cooldown, use it often.'),
       card('beg', 'Beg', 'candy', d.beg, 'Small payout, very short cooldown. A JEE legend might help, or you get nothing.'),
       card('weekly', 'Weekly', 'mystery_box', d.weekly, 'The big weekly haul, plus a free Mystery Box and a rare Hallo-Box.'));
   }

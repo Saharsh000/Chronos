@@ -157,7 +157,7 @@ def _build_pages(prefix: str) -> list[discord.Embed]:
         f"**Earning**\n"
         f"`{prefix}daily` \u2014 daily reward + streak bonuses\n"
         f"`{prefix}dailyperks` \u2014 Top 3 Leaderboard daily dawn perks (`{prefix}perks`)\n"
-        f"`{prefix}work` \u2014 interactive JEE/TA shift for Chronocoins + bonuses (`{prefix}grind`)\n"
+        f"`{prefix}work` \u2014 quick task for Chronocoins + XP (`{prefix}grind`)\n"
         f"`{prefix}beg` \u2014 beg for scraps \u2014 10 min cooldown\n"
         f"`{prefix}weekly` \u2014 big weekly reward + free Mystery Box\n\n"
         f"**Spending**\n"
